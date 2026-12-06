@@ -8,6 +8,7 @@ pub mod loaders;
 pub mod minecraft;
 pub mod modrinth;
 pub mod paths;
+pub mod updater;
 
 use reqwest::Client;
 use std::time::Duration;

@@ -1,6 +1,6 @@
 use crate::app::{LogFilter, Message, OxideApp};
 use crate::theme::{
-    Palette, card_style, danger_button, input_style, nav_button, primary_button, subtle_box,
+    Palette, card_style, danger_button, input_style, nav_button, secondary_button, subtle_box,
 };
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Color, Element, Font, Length};
@@ -16,12 +16,12 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         ]
         .spacing(4)
         .width(Length::Fill),
-        button(text("🔍 Phân tích Crash").size(13))
-            .padding([8, 14])
-            .style(primary_button(p))
+        button(text("Phân tích Crash").size(12))
+            .padding([7, 12])
+            .style(secondary_button(p))
             .on_press(Message::AnalyzeCrashNow),
-        button(text("Xóa Console").size(13))
-            .padding([8, 14])
+        button(text("Xóa Console").size(12))
+            .padding([7, 12])
             .style(danger_button(p))
             .on_press(Message::ClearConsole),
     ]

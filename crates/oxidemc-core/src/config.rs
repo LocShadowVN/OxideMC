@@ -19,6 +19,7 @@ pub struct LauncherConfig {
     pub download_concurrency: usize,
     pub custom_java_path: Option<PathBuf>,
     pub auto_download_java: bool,
+    pub auto_check_updates: bool,
     pub run_automation_hooks: bool,
     pub close_launcher_on_launch: bool,
     /// OxideBoost runtime preset key: `"ultra_fps"`, `"potato_pc"`, `"balanced"`, `"low_latency"`.
@@ -39,6 +40,7 @@ impl Default for LauncherConfig {
             download_concurrency: 12,
             custom_java_path: None,
             auto_download_java: true,
+            auto_check_updates: true,
             run_automation_hooks: true,
             close_launcher_on_launch: false,
             boost_preset: "ultra_fps".to_string(),

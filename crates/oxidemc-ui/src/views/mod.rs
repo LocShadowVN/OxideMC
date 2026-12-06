@@ -43,7 +43,18 @@ pub fn format_bytes(n: u64) -> String {
 
 pub fn pill<'a, M: 'a>(label: impl Into<String>, bg: Color, fg: Color) -> Element<'a, M> {
     container(iced::widget::text(label.into()).size(11).color(fg))
-        .padding([3, 8])
+        .padding([2, 7])
         .style(crate::theme::badge_style(bg, fg))
         .into()
+}
+
+pub fn neutral_tag<'a, M: 'a>(label: impl Into<String>, p: Palette) -> Element<'a, M> {
+    container(
+        iced::widget::text(label.into())
+            .size(11)
+            .color(p.text_muted),
+    )
+    .padding([2, 7])
+    .style(crate::theme::tag_style(p))
+    .into()
 }

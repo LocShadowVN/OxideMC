@@ -2,11 +2,11 @@ use crate::app::{Message, OxideApp};
 use crate::theme::{
     Palette, card_style, input_style, nav_button, primary_button, secondary_button, subtle_box,
 };
-use crate::views::{format_downloads, pill};
+use crate::views::{format_downloads, neutral_tag};
 use iced::widget::{
     button, column, container, image, pick_list, row, scrollable, text, text_input, toggler,
 };
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Element, Length};
 use oxidemc_core::modrinth::{ProjectType, SortOrder};
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
@@ -25,18 +25,12 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
 
     let header = row![
         column![
-            text("Modrinth Store — Tải Mod 1-Click")
-                .size(24)
-                .color(p.text),
-            text(target_label).size(13).color(p.info),
+            text("Modrinth").size(22).color(p.text),
+            text(target_label).size(12).color(p.text_muted),
         ]
-        .spacing(4)
+        .spacing(2)
         .width(Length::Fill),
-        pill(
-            format!("{} kết quả", app.modrinth_total),
-            Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.18),
-            p.accent
-        ),
+        neutral_tag(format!("{} kết quả", app.modrinth_total), p),
     ]
     .align_y(Alignment::Center);
 
@@ -142,21 +136,17 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
 
             let mut cats_row = row![].spacing(6);
             for cat in hit.categories.iter().take(4) {
-                cats_row = cats_row.push(pill(
-                    cat.as_str(),
-                    Color::from_rgba(p.border.r, p.border.g, p.border.b, 0.5),
-                    p.text_muted,
-                ));
+                cats_row = cats_row.push(neutral_tag(cat.as_str(), p));
             }
 
             let install_label = if is_installing {
                 "Đang cài..."
             } else if is_installed {
-                "✓ Đã cài"
+                "Đã cài"
             } else if app.modrinth_type == ProjectType::Modpack {
-                "+ Cài Modpack"
+                "Cài Modpack"
             } else {
-                "+ Cài ngay"
+                "Cài đặt"
             };
 
             let action_btn = if is_installing {
@@ -207,11 +197,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                             text(format!("bởi {}", hit.author))
                                 .size(12)
                                 .color(p.text_muted),
-                            pill(
-                                format!("⬇ {}", format_downloads(hit.downloads)),
-                                Color::from_rgba(p.info.r, p.info.g, p.info.b, 0.16),
-                                p.info
-                            ),
+                            neutral_tag(format!("{} tải", format_downloads(hit.downloads)), p),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
@@ -236,7 +222,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let current_page = (app.modrinth_offset / 24) + 1;
     let total_pages = app.modrinth_total.div_ceil(24).max(1);
     let prev_btn = {
-        let b = button(text("← Trang trước").size(12))
+        let b = button(text("Trang trước").size(12))
             .padding([7, 14])
             .style(secondary_button(p));
         if app.modrinth_offset >= 24 && !app.modrinth_loading {
@@ -246,7 +232,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         }
     };
     let next_btn = {
-        let b = button(text("Trang sau →").size(12))
+        let b = button(text("Trang sau").size(12))
             .padding([7, 14])
             .style(secondary_button(p));
         if app.modrinth_offset + 24 < app.modrinth_total && !app.modrinth_loading {

@@ -1,30 +1,25 @@
 use crate::app::{Message, NavTab, OxideApp};
 use crate::theme::{Palette, nav_button, sidebar_style, subtle_box};
-use crate::views::{divider, pill};
+use crate::views::{divider, neutral_tag, pill};
 use iced::widget::{button, column, container, image, progress_bar, row, text};
 use iced::{Alignment, Color, Element, Length};
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let brand = column![
-        row![
-            pill("RUST", p.accent, p.on_accent),
-            text("OxideMC").size(22).color(p.text),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        text(format!("v{} • 100% Pure Rust", oxidemc_core::APP_VERSION))
+        text("OxideMC").size(20).color(p.text),
+        text(format!("v{}", oxidemc_core::APP_VERSION))
             .size(11)
             .color(p.text_muted),
     ]
-    .spacing(4);
+    .spacing(2);
 
     let nav_items: &[(NavTab, &str)] = &[
-        (NavTab::Instances, "▶  Instances"),
-        (NavTab::Modrinth, "✦  Modrinth Store"),
-        (NavTab::Automation, "⚙  Automation (Rhai)"),
-        (NavTab::Accounts, "●  Tài khoản"),
-        (NavTab::Console, ">_ Console Log"),
-        (NavTab::Settings, "☰  Cài đặt & Java"),
+        (NavTab::Instances, "Instances"),
+        (NavTab::Modrinth, "Modrinth"),
+        (NavTab::Automation, "Automation"),
+        (NavTab::Accounts, "Tài khoản"),
+        (NavTab::Console, "Console"),
+        (NavTab::Settings, "Cài đặt"),
     ];
 
     let mut nav_col = column![].spacing(6);
@@ -58,7 +53,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-                button(text("■ Dừng game").size(12))
+                button(text("Dừng game").size(12))
                     .width(Length::Fill)
                     .padding([6, 10])
                     .style(crate::theme::danger_button(p))
@@ -98,17 +93,9 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     // Active account card at bottom
     let account_box = if let Some(acc) = app.accounts.active_account() {
         let kind_pill = if acc.is_microsoft() {
-            pill(
-                "Microsoft",
-                Color::from_rgba(p.info.r, p.info.g, p.info.b, 0.2),
-                p.info,
-            )
+            neutral_tag("MSA", p)
         } else {
-            pill(
-                "Offline",
-                Color::from_rgba(p.warn.r, p.warn.g, p.warn.b, 0.2),
-                p.warn,
-            )
+            neutral_tag("Offline", p)
         };
         let avatar_key = format!("avatar_{}", acc.username);
         let avatar_widget: Element<'a, Message> =

@@ -2,7 +2,7 @@ use crate::app::{Message, OxideApp};
 use crate::theme::{
     Palette, card_style, input_style, primary_button, secondary_button, subtle_box,
 };
-use crate::views::pill;
+use crate::views::{neutral_tag, pill};
 use iced::widget::{
     button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
 };
@@ -38,17 +38,9 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     } else {
         for (idx, rt) in app.java_runtimes.iter().enumerate() {
             let tag = if rt.managed {
-                pill(
-                    "Portable Isolated",
-                    Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.2),
-                    p.accent,
-                )
+                neutral_tag("Portable", p)
             } else {
-                pill(
-                    "System",
-                    Color::from_rgba(p.info.r, p.info.g, p.info.b, 0.2),
-                    p.info,
-                )
+                neutral_tag("System", p)
             };
             let health_info = app.java_health.get(idx);
             let health_badge = match health_info {
@@ -113,7 +105,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         let label = if busy {
             format!("Đang tải Java {major}...")
         } else {
-            format!("⬇ Tải Java {major} ({desc})")
+            format!("Tải Java {major} ({desc})")
         };
         let base = button(text(label).size(12)).padding([8, 12]);
         let btn = if busy {
@@ -213,12 +205,12 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                             text(if app.benchmark_running {
                                 "Đang đo..."
                             } else {
-                                "⚡ Chạy Benchmark CPU"
+                                "Chạy Benchmark CPU"
                             })
                             .size(12)
                         )
                         .padding([6, 12])
-                        .style(primary_button(p))
+                        .style(secondary_button(p))
                         .on_press(Message::RunNativeBenchmark),
                     ]
                     .spacing(10)
@@ -227,7 +219,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                         app.last_benchmark
                             .as_ref()
                             .map(|b| b.summary_line())
-                            .unwrap_or_else(|| "Bấm '⚡ Chạy Benchmark CPU' để đo trực tiếp tốc độ nhân đồ họa Rust trên máy của bạn.".to_string())
+                            .unwrap_or_else(|| "Bấm 'Chạy Benchmark CPU' để đo trực tiếp thông lượng nhân Rust trên máy này.".to_string())
                     )
                     .font(Font::MONOSPACE)
                     .size(11)
@@ -356,9 +348,70 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     .width(Length::Fill)
     .style(card_style(p));
 
+    // Application Auto-Update card
+    let update_status_text = match &app.available_update {
+        Some(u) => format!(
+            "Có bản mới v{} (hiện tại v{})",
+            u.latest_version, u.current_version
+        ),
+        None => format!("Phiên bản hiện tại: v{}", oxidemc_core::APP_VERSION),
+    };
+    let mut update_actions = row![
+        text(update_status_text)
+            .size(13)
+            .color(p.text)
+            .width(Length::Fill),
+        button(
+            text(if app.checking_updates {
+                "Đang kiểm tra..."
+            } else {
+                "Kiểm tra cập nhật"
+            })
+            .size(12)
+        )
+        .padding([7, 12])
+        .style(secondary_button(p))
+        .on_press(Message::CheckForUpdatesNow),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if app.available_update.is_some() {
+        update_actions = update_actions.push(
+            button(
+                text(if app.updating_app {
+                    "Đang tải..."
+                } else {
+                    "Tải & Cài đặt"
+                })
+                .size(12),
+            )
+            .padding([7, 14])
+            .style(primary_button(p))
+            .on_press(Message::DownloadAndInstallUpdate),
+        );
+    }
+
+    let update_card = container(
+        column![
+            text("Cập nhật ứng dụng (Auto-Update)")
+                .size(15)
+                .color(p.text),
+            update_actions,
+            toggler(app.config.auto_check_updates)
+                .label("Tự động kiểm tra bản phát hành mới từ GitHub khi mở OxideMC")
+                .on_toggle(Message::AutoCheckUpdatesToggled),
+        ]
+        .spacing(10),
+    )
+    .padding(16)
+    .width(Length::Fill)
+    .style(card_style(p));
+
     column![
         header,
-        scrollable(column![java_card, perf_card, general_card].spacing(14)).height(Length::Fill),
+        scrollable(column![update_card, java_card, perf_card, general_card].spacing(14))
+            .height(Length::Fill),
     ]
     .spacing(12)
     .height(Length::Fill)

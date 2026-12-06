@@ -3,7 +3,7 @@ use crate::theme::{
     Palette, card_style, danger_button, input_style, nav_button, primary_button, secondary_button,
     subtle_box,
 };
-use crate::views::{divider, pill};
+use crate::views::{divider, neutral_tag, pill};
 use iced::widget::{
     button, column, container, pick_list, row, scrollable, text, text_editor, text_input, toggler,
 };
@@ -13,15 +13,15 @@ use oxidemc_script::ScriptHook;
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let header = row![
         column![
-            text("Automation Studio (Rhai 100% Pure Rust)").size(24).color(p.text),
-            text("Tự động hóa backup world, cập nhật mod, chỉnh options.txt, sync server bằng Visual Builder hoặc viết trực tiếp mã Rhai.")
-                .size(13)
+            text("Automation (Rhai)").size(22).color(p.text),
+            text("Tự động hóa backup, cập nhật mod, cấu hình và đồng bộ qua hook sự kiện.")
+                .size(12)
                 .color(p.text_muted),
         ]
-        .spacing(4)
+        .spacing(2)
         .width(Length::Fill),
-        button(text("+ Tạo Script mới").size(13))
-            .padding([10, 16])
+        button(text("Tạo Script").size(13))
+            .padding([8, 14])
             .style(primary_button(p))
             .on_press(Message::NewScript),
     ]
@@ -49,12 +49,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 ]
                 .align_y(Alignment::Center)
                 .spacing(6),
-                row![pill(
-                    s.hook.code_name(),
-                    Color::from_rgba(p.info.r, p.info.g, p.info.b, 0.16),
-                    p.info
-                )]
-                .padding([0, 8]),
+                row![neutral_tag(s.hook.code_name(), p)].padding([0, 8]),
             ]
             .spacing(4),
         )
@@ -142,26 +137,26 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     text(if app.show_visual_builder {
                         "Ẩn Visual Builder"
                     } else {
-                        "✦ Visual Rule Builder"
+                        "Visual Builder"
                     })
                     .size(12)
                 )
-                .padding([8, 12])
+                .padding([7, 12])
                 .style(secondary_button(p))
                 .on_press(Message::ToggleVisualBuilder),
                 button(text("Lưu").size(12))
-                    .padding([8, 14])
+                    .padding([7, 14])
                     .style(secondary_button(p))
                     .on_press(Message::SaveCurrentScript),
                 button(
                     text(if app.script_running {
                         "Đang chạy..."
                     } else {
-                        "▶ Chạy ngay"
+                        "Chạy"
                     })
                     .size(12)
                 )
-                .padding([8, 16])
+                .padding([7, 14])
                 .style(primary_button(p))
                 .on_press(Message::RunCurrentScript),
                 button(text("Xóa").size(12))
@@ -449,7 +444,7 @@ fn visual_builder_panel<'a>(
                         .size(12)
                         .color(p.text)
                         .width(Length::Fill),
-                    button(text("✕").size(11))
+                    button(text("Xóa").size(11))
                         .padding([2, 7])
                         .style(danger_button(p))
                         .on_press(Message::RemoveVisualAction(i)),
@@ -467,7 +462,7 @@ fn visual_builder_panel<'a>(
                     .size(13)
                     .color(p.accent)
                     .width(Length::Fill),
-                button(text("⚡ Sinh mã Rhai từ các bước").size(12))
+                button(text("Sinh mã Rhai").size(12))
                     .padding([6, 12])
                     .style(primary_button(p))
                     .on_press(Message::CompileVisualToCode),

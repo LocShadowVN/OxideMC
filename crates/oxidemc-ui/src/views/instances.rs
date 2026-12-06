@@ -2,7 +2,7 @@ use crate::app::{InstanceSubTab, Message, OxideApp};
 use crate::theme::{
     Palette, card_style, danger_button, input_style, primary_button, secondary_button, subtle_box,
 };
-use crate::views::{divider, format_bytes, pill};
+use crate::views::{divider, format_bytes, neutral_tag, pill};
 use iced::widget::{
     button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
 };
@@ -12,20 +12,22 @@ use oxidemc_core::instance::ModLoader;
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let header = row![
         column![
-            text("Quản lý Instances").size(24).color(p.text),
-            text("Tạo nhiều phiên bản Minecraft độc lập (Vanilla, Fabric, Quilt, Modpack) và quản lý mod siêu nhanh.")
-                .size(13)
+            text("Instances").size(22).color(p.text),
+            text("Quản lý các phiên bản Minecraft, mod, thế giới và thiết lập JVM.")
+                .size(12)
                 .color(p.text_muted),
         ]
         .spacing(2)
         .width(Length::Fill),
-        button(text(if app.show_create_form {
-            "Đóng form"
-        } else {
-            "+ Tạo Instance mới"
-        })
-        .size(14))
-        .padding([10, 16])
+        button(
+            text(if app.show_create_form {
+                "Đóng"
+            } else {
+                "Tạo Instance"
+            })
+            .size(13)
+        )
+        .padding([8, 14])
         .style(primary_button(p))
         .on_press(Message::ToggleCreateForm),
     ]
@@ -68,13 +70,9 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 row![
                     text(&inst.name).size(15).color(p.text).width(Length::Fill),
                     if is_running {
-                        pill("RUNNING", p.accent, p.on_accent)
+                        pill("Đang chạy", p.accent, p.on_accent)
                     } else {
-                        pill(
-                            inst.loader.display_name(),
-                            Color::from_rgba(p.info.r, p.info.g, p.info.b, 0.2),
-                            p.info,
-                        )
+                        neutral_tag(inst.loader.display_name(), p)
                     }
                 ]
                 .align_y(Alignment::Center)
@@ -272,17 +270,17 @@ fn instance_detail_panel<'a>(
         .unwrap_or(false);
 
     let play_btn = if is_this_running {
-        button(text("■  DỪNG GAME").size(15))
-            .padding([12, 24])
+        button(text("Dừng game").size(14))
+            .padding([10, 22])
             .style(danger_button(p))
             .on_press(Message::StopRunningGame)
     } else if app.busy_launch {
-        button(text("Đang chuẩn bị...").size(15))
-            .padding([12, 24])
+        button(text("Đang chuẩn bị...").size(14))
+            .padding([10, 22])
             .style(secondary_button(p))
     } else {
-        button(text("▶  CHƠI NGAY").size(15))
-            .padding([12, 26])
+        button(text("Khởi chạy").size(14))
+            .padding([10, 24])
             .style(primary_button(p))
             .on_press(Message::LaunchInstance(inst.id.clone()))
     };
@@ -290,13 +288,9 @@ fn instance_detail_panel<'a>(
     let hero = row![
         column![
             row![
-                text(&inst.name).size(22).color(p.text),
-                pill(
-                    format!("MC {}", inst.mc_version),
-                    Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.2),
-                    p.accent
-                ),
-                pill(
+                text(&inst.name).size(20).color(p.text),
+                neutral_tag(format!("MC {}", inst.mc_version), p),
+                neutral_tag(
                     format!(
                         "{}{}",
                         inst.loader.display_name(),
@@ -305,8 +299,7 @@ fn instance_detail_panel<'a>(
                             .map(|v| format!(" {v}"))
                             .unwrap_or_default()
                     ),
-                    Color::from_rgba(p.info.r, p.info.g, p.info.b, 0.2),
-                    p.info
+                    p
                 ),
             ]
             .spacing(8)
@@ -327,44 +320,44 @@ fn instance_detail_panel<'a>(
     .spacing(12);
 
     let quick_actions = row![
-        button(text("+ Tải Mod").size(13))
-            .padding([8, 12])
-            .style(primary_button(p))
+        button(text("Thêm Mod").size(12))
+            .padding([7, 12])
+            .style(secondary_button(p))
             .on_press(Message::JumpToModrinthForInstance),
         button(
             text(if app.boosting_fps {
                 "Đang tối ưu..."
             } else {
-                "⚡ OxideBoost FPS"
+                "Tối ưu FPS"
             })
-            .size(13)
+            .size(12)
         )
-        .padding([8, 12])
-        .style(primary_button(p))
+        .padding([7, 12])
+        .style(secondary_button(p))
         .on_press(Message::ApplyOxideBoostStack(inst.id.clone())),
-        button(text("↻ Cập nhật Mod").size(13))
-            .padding([8, 12])
+        button(text("Cập nhật Mod").size(12))
+            .padding([7, 12])
             .style(secondary_button(p))
             .on_press(Message::UpdateInstanceMods(inst.id.clone())),
-        button(text("⛁ Backup").size(13))
-            .padding([8, 12])
+        button(text("Sao lưu").size(12))
+            .padding([7, 12])
             .style(secondary_button(p))
             .on_press(Message::BackupInstanceWorlds(inst.id.clone())),
-        button(text("⬆ Xuất .mrpack").size(13))
-            .padding([8, 12])
+        button(text("Xuất .mrpack").size(12))
+            .padding([7, 12])
             .style(secondary_button(p))
             .on_press(Message::ExportInstanceMrpack(inst.id.clone())),
-        button(text("⎘ Nhân bản").size(13))
-            .padding([8, 12])
+        button(text("Nhân bản").size(12))
+            .padding([7, 12])
             .style(secondary_button(p))
             .on_press(Message::DuplicateInstance(inst.id.clone())),
-        button(text("Thư mục").size(13))
-            .padding([8, 12])
+        button(text("Thư mục").size(12))
+            .padding([7, 12])
             .style(secondary_button(p))
             .on_press(Message::OpenInstanceFolder(inst.id.clone())),
         container("").width(Length::Fill),
-        button(text("Xóa").size(13))
-            .padding([8, 12])
+        button(text("Xóa").size(12))
+            .padding([7, 12])
             .style(danger_button(p))
             .on_press(Message::DeleteInstance(inst.id.clone())),
     ]
@@ -469,7 +462,7 @@ fn instance_detail_panel<'a>(
                             ]
                             .spacing(2)
                             .width(Length::Fill),
-                            button(text("⛁ Backup").size(12))
+                            button(text("Sao lưu").size(12))
                                 .padding([5, 10])
                                 .style(secondary_button(p))
                                 .on_press(Message::BackupSingleWorld(w.name.clone())),
@@ -506,7 +499,7 @@ fn instance_detail_panel<'a>(
                             ]
                             .spacing(2)
                             .width(Length::Fill),
-                            button(text("↺ Khôi phục").size(12))
+                            button(text("Khôi phục").size(12))
                                 .padding([5, 12])
                                 .style(primary_button(p))
                                 .on_press(Message::RestoreWorldBackup(b.path.clone())),
@@ -529,7 +522,7 @@ fn instance_detail_panel<'a>(
         files_col = files_col.push(
             container(
                 text(format!(
-                    "Chưa có {tab_label} nào trong instance này. Bấm '+ Tải Mod' hoặc '⚡ OxideBoost FPS' để thêm cực nhanh!"
+                    "Chưa có {tab_label} nào. Chọn 'Thêm Mod' hoặc 'Tối ưu FPS' để cài đặt."
                 ))
                 .size(13)
                 .color(p.text_muted),

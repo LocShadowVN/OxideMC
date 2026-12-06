@@ -30,6 +30,9 @@ use oxidemc_core::modrinth::{
     export_instance_to_mrpack, install_mrpack_from_file, install_mrpack_from_project,
     install_project_with_deps, search_projects, update_all_content,
 };
+use oxidemc_core::updater::{
+    UpdateInfo, check_for_updates, download_update_installer, launch_update_installer,
+};
 use oxidemc_core::{LauncherContext, build_http_client};
 use oxidemc_native::benchmark::{NativeBenchmarkReport, run_self_benchmark};
 use oxidemc_script::{
@@ -279,6 +282,11 @@ pub enum Message {
     DefaultJvmArgsChanged(String),
     DownloadConcurrencyChanged(usize),
     AutoDownloadJavaToggled(bool),
+    AutoCheckUpdatesToggled(bool),
+    CheckForUpdatesNow,
+    UpdateCheckFinished(Result<Option<UpdateInfo>, String>),
+    DownloadAndInstallUpdate,
+    UpdateInstallFinished(Result<String, String>),
     RunHooksToggled(bool),
     MsClientIdChanged(String),
     SaveGlobalSettings,
@@ -374,6 +382,9 @@ pub struct OxideApp {
     pub boosting_fps: bool,
     pub benchmark_running: bool,
     pub last_benchmark: Option<NativeBenchmarkReport>,
+    pub checking_updates: bool,
+    pub updating_app: bool,
+    pub available_update: Option<UpdateInfo>,
     pub mrpack_import_path: String,
     pub image_cache: HashMap<String, image::Handle>,
     pub pending_images: HashSet<String>,
@@ -423,7 +434,7 @@ impl OxideApp {
         let (game_exit_tx, game_exit_rx) = mpsc::unbounded_channel();
 
         let _ = log_tx.send(GameLogEntry::system(format!(
-            "OxideMC Launcher v{} đã sẵn sàng (100% Pure Rust • iced + Rhai). Thư mục dữ liệu: {}",
+            "OxideMC v{} initialized. Data directory: {}",
             oxidemc_core::APP_VERSION,
             ctx.paths.root.display()
         )));
@@ -504,6 +515,9 @@ impl OxideApp {
             boosting_fps: false,
             benchmark_running: false,
             last_benchmark: None,
+            checking_updates: false,
+            updating_app: false,
+            available_update: None,
             mrpack_import_path: String::new(),
             image_cache: HashMap::new(),
             pending_images: HashSet::new(),
@@ -536,17 +550,27 @@ impl OxideApp {
             Message::ModrinthSearchResult,
         );
 
+        let update_task = if app.config.auto_check_updates {
+            let http3 = app.ctx.http.clone();
+            Task::perform(
+                async move { check_for_updates(&http3).await.map_err(|e| e.to_string()) },
+                Message::UpdateCheckFinished,
+            )
+        } else {
+            Task::none()
+        };
+
         (
             app,
-            Task::batch([manifest_task, modrinth_task, avatar_tasks]),
+            Task::batch([manifest_task, modrinth_task, avatar_tasks, update_task]),
         )
     }
 
     pub fn title(&self) -> String {
         if let Some(running) = &self.running_game {
-            format!("OxideMC Launcher — Đang chơi {}", running.instance_name)
+            format!("OxideMC — {}", running.instance_name)
         } else {
-            "OxideMC Launcher — 100% Pure Rust".to_string()
+            "OxideMC".to_string()
         }
     }
 
@@ -2321,6 +2345,94 @@ impl OxideApp {
                 self.config.auto_download_java = v;
                 Task::none()
             }
+            Message::AutoCheckUpdatesToggled(v) => {
+                self.config.auto_check_updates = v;
+                let _ = self.config.save(&self.ctx.paths.config_file());
+                Task::none()
+            }
+            Message::CheckForUpdatesNow => {
+                if self.checking_updates {
+                    return Task::none();
+                }
+                self.checking_updates = true;
+                let http = self.ctx.http.clone();
+                Task::perform(
+                    async move { check_for_updates(&http).await.map_err(|e| e.to_string()) },
+                    Message::UpdateCheckFinished,
+                )
+            }
+            Message::UpdateCheckFinished(res) => {
+                let was_manual = self.checking_updates;
+                self.checking_updates = false;
+                match res {
+                    Ok(Some(info)) => {
+                        let ver = info.latest_version.clone();
+                        self.available_update = Some(info);
+                        if was_manual {
+                            self.set_banner(
+                                StatusKind::Info,
+                                format!("Có bản cập nhật mới: v{ver}."),
+                            );
+                        }
+                    }
+                    Ok(None) => {
+                        self.available_update = None;
+                        if was_manual {
+                            self.set_banner(
+                                StatusKind::Success,
+                                format!(
+                                    "Bạn đang dùng phiên bản mới nhất (v{}).",
+                                    oxidemc_core::APP_VERSION
+                                ),
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        if was_manual {
+                            self.set_banner(
+                                StatusKind::Error,
+                                format!("Kiểm tra cập nhật thất bại: {e}"),
+                            );
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::DownloadAndInstallUpdate => {
+                if self.updating_app {
+                    return Task::none();
+                }
+                let Some(info) = self.available_update.clone() else {
+                    return Task::none();
+                };
+                self.updating_app = true;
+                self.set_banner(
+                    StatusKind::Info,
+                    format!("Đang tải bộ cài đặt OxideMC v{}...", info.latest_version),
+                );
+                let http = self.ctx.http.clone();
+                let cache_dir = self.ctx.paths.cache_dir();
+                let progress_tx = self.progress_tx.clone();
+                Task::perform(
+                    async move {
+                        let path =
+                            download_update_installer(&http, &cache_dir, &info, Some(progress_tx))
+                                .await
+                                .map_err(|e| e.to_string())?;
+                        launch_update_installer(&path).map_err(|e| e.to_string())
+                    },
+                    Message::UpdateInstallFinished,
+                )
+            }
+            Message::UpdateInstallFinished(res) => {
+                self.updating_app = false;
+                self.active_progress = None;
+                match res {
+                    Ok(msg) => self.set_banner(StatusKind::Success, msg),
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Cập nhật thất bại: {e}")),
+                }
+                Task::none()
+            }
             Message::RunHooksToggled(v) => {
                 self.config.run_automation_hooks = v;
                 Task::none()
@@ -2446,33 +2558,66 @@ impl OxideApp {
             .width(Length::Fill)
             .height(Length::Fill);
 
+        if let Some(upd) = &self.available_update {
+            let update_bar = container(
+                row![
+                    text(format!(
+                        "Phiên bản mới v{} đã sẵn sàng (hiện tại v{})",
+                        upd.latest_version, upd.current_version
+                    ))
+                    .size(13)
+                    .color(p.text)
+                    .width(Length::Fill),
+                    iced::widget::button(text("Chi tiết").size(12))
+                        .padding([5, 10])
+                        .style(crate::theme::secondary_button(p))
+                        .on_press(Message::OpenUrl(upd.release_url.clone())),
+                    iced::widget::button(
+                        text(if self.updating_app {
+                            "Đang tải..."
+                        } else {
+                            "Cập nhật ngay"
+                        })
+                        .size(12)
+                    )
+                    .padding([5, 12])
+                    .style(crate::theme::primary_button(p))
+                    .on_press(Message::DownloadAndInstallUpdate),
+                ]
+                .align_y(iced::Alignment::Center)
+                .spacing(8),
+            )
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(crate::theme::subtle_box(p));
+
+            main_col = main_col.push(update_bar);
+        }
+
         if let Some(banner) = &self.banner {
             let (bg, fg) = match banner.kind {
                 StatusKind::Success => (
-                    iced::Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.18),
-                    p.accent,
+                    iced::Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.14),
+                    p.text,
                 ),
                 StatusKind::Error => (
-                    iced::Color::from_rgba(p.danger.r, p.danger.g, p.danger.b, 0.18),
+                    iced::Color::from_rgba(p.danger.r, p.danger.g, p.danger.b, 0.16),
                     p.danger,
                 ),
-                StatusKind::Info => (
-                    iced::Color::from_rgba(p.info.r, p.info.g, p.info.b, 0.16),
-                    p.info,
-                ),
+                StatusKind::Info => (p.card_alt, p.text),
             };
             let banner_bar = container(
                 row![
                     text(&banner.text).size(13).color(fg).width(Length::Fill),
-                    iced::widget::button(text("✕").size(12))
+                    iced::widget::button(text("Đóng").size(12))
                         .on_press(Message::DismissBanner)
                         .style(crate::theme::secondary_button(p))
-                        .padding([3, 8]),
+                        .padding([4, 10]),
                 ]
                 .align_y(iced::Alignment::Center)
                 .spacing(10),
             )
-            .padding([10, 14])
+            .padding([8, 12])
             .width(Length::Fill)
             .style(crate::theme::badge_style(bg, fg));
 

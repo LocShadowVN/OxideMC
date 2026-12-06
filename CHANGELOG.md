@@ -2,22 +2,32 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
-## [Unreleased]
+## [0.4.0] — 2026-12-06
 
 ### Added
-- **Hybrid Rust-in-Minecraft Expansion (`oxidemc-native`)**:
-  - Spherical Fog + Gribb–Hartmann Frustum combined culling (`oxidemc_cull_sections_sphere_frustum`) to cull invisible corner chunks hidden inside circular fog (~22% fewer draw calls on low-end GPUs).
+- **Built-in Auto-Updater (`oxidemc-core::updater`)**:
+  - Automatically checks GitHub Releases on startup (configurable in Settings) and supports manual checks.
+  - Downloads the matching native OS installer, verifies integrity against `SHA256SUMS.txt`, and invokes the system installer directly.
+- **Native System Installers (Replacing Portable Archives)**:
+  - **Debian / Ubuntu**: `oxidemc_0.4.0_amd64.deb` with `postinst`/`postrm` desktop menu & icon cache integration (zero OpenSSL / zero Java `apt` dependencies).
+  - **Universal Linux (Arch / Fedora / openSUSE)**: Self-extracting `oxidemc-0.4.0-linux-x86_64-installer.sh` installing into `~/.local` with desktop integration and an `oxidemc-uninstall` command.
+  - **Windows**: Inno Setup installer (`oxidemc-0.4.0-windows-x86_64-setup.exe`) with Start Menu, Desktop shortcut, and Add/Remove Programs uninstaller.
+  - **macOS (`arm64`)**: Signed-layout `OxideMC-0.4.0-macos-arm64.pkg` installing `/Applications/OxideMC.app`.
+- **Hybrid Rust-in-Minecraft Expansion (`oxidemc-native` — ABI v2)**:
+  - Spherical Fog + Gribb–Hartmann Frustum combined culling (`oxidemc_cull_sections_sphere_frustum`) to cull ~21.5% extra invisible diagonal corner chunks hidden inside circular fog.
   - Bit-packed blockstate palette compression/decompression kernels (`oxidemc_pack_palette_indices` / `oxidemc_unpack_palette_indices`).
-  - Built-in CPU self-benchmark (`oxidemc_native::benchmark`) callable directly from Settings UI to measure Greedy Meshing quad reduction, Frustum+Fog throughput, and 3D DDA occlusion speed on your own machine.
-  - Fabric companion mod skeleton (`oxide-companion-mod/`) demonstrating live Java 25 Project Panama FFM binding to `liboxidemc_native`.
-- **World Manager & Backup Restore**:
-  - Dedicated **Worlds** sub-tab inside each Instance: list worlds with disk size, 1-click single-world ZIP backup, 1-click backup restore, and safe world removal.
-  - **Duplicate Instance** action to clone an instance (configs, mods, settings) before experimenting with new mods.
+  - Built-in CPU self-benchmark (`Settings → Chạy Benchmark CPU`) measuring Greedy Meshing quad reduction, Frustum+Fog throughput, and 3D DDA speed on your hardware.
+  - Fabric companion mod skeleton (`oxide-companion-mod/`) binding `liboxidemc_native` via Java 25 FFM.
+- **World Manager, Backup Restore & Instance Duplication**:
+  - Dedicated **Worlds** tab per instance (disk size, single-world ZIP backup, 1-click ZIP backup restore, safe delete) + 1-click **Duplicate Instance**.
 - **Automatic Crash Analyzer (`oxidemc-core::crash`)**:
-  - Parses Minecraft logs on non-zero exit codes to diagnose common failures (`UnsupportedClassVersionError` / wrong Java version, `OutOfMemoryError`, missing Fabric/mod dependencies, OpenGL/GLFW driver errors) with actionable Vietnamese/English hints.
-- **Modrinth & UI Polish**:
-  - Pagination (Previous / Next page) in Modrinth Store.
-  - Instant search filter inside the Installed Mods list.
+  - Diagnoses Java version mismatches (`class file version 69.0` → Java 25), `OutOfMemoryError`, missing Fabric mod dependencies, Mixin errors, and OpenGL/GLFW driver failures directly in Console.
+- **Modrinth Pagination & Installed Mod Filter**:
+  - Previous / Next page navigation in Modrinth Store and instant search filtering in Installed Mods.
+
+### Changed
+- **Minimal Professional UI Redesign**: Replaced flashy colors and decorative Unicode icons/emojis with a clean Neutral Graphite / Zinc palette, restrained semantic accents, hairline borders, and crisp typography.
+- Prioritized Offline/Local accounts at the top of Accounts while keeping Microsoft OAuth Device Code and Forge/NeoForge deferred for future releases.
 
 ---
 

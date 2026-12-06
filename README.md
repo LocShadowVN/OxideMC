@@ -109,14 +109,20 @@ OxideMC/
 
 ## Installation & Building from Source
 
-### Debian / Ubuntu (`.deb` Release)
+### Native Installers (Recommended)
 
-Download `oxidemc_<version>_amd64.deb` from [GitHub Releases](https://github.com/LocShadowVN/OxideMC/releases) and install cleanly with zero Java/OpenSSL dependency conflicts:
+Download the installer for your OS from [GitHub Releases](https://github.com/LocShadowVN/OxideMC/releases) (all releases include built-in **Auto-Update** and `SHA256SUMS.txt`):
 
-```bash
-sudo apt install ./oxidemc_*_amd64.deb
-oxidemc
-```
+- **Debian / Ubuntu (`.deb` — zero OpenSSL / zero Java `apt` conflicts)**:
+  ```bash
+  sudo apt install ./oxidemc_*_amd64.deb
+  ```
+- **Other Linux Distros (Arch, Fedora, openSUSE — self-installing `.sh`)**:
+  ```bash
+  sh ./oxidemc-*-linux-x86_64-installer.sh
+  ```
+- **Windows (`x86_64`)**: Run `oxidemc-*-windows-x86_64-setup.exe` (standard Windows installer with Start Menu & uninstaller).
+- **macOS (`arm64`)**: Open `OxideMC-*-macos-arm64.pkg` to install `/Applications/OxideMC.app`.
 
 ### Prerequisites (Building from Source)
 - Rust toolchain (`rustc` ≥ 1.88 / Edition 2024) and `cargo`.
