@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OxideMC Launcher
+GenericName=Minecraft Launcher
+Comment=100% Pure Rust Minecraft Launcher with Java 25, OxideBoost Ultra-FPS runtime, Modrinth store, and Rhai automation
+Exec=/usr/bin/oxidemc
+Icon=oxidemc
+Terminal=false
+Categories=Game;
+Keywords=minecraft;launcher;rust;modrinth;fabric;oxide;
+StartupWMClass=oxidemc

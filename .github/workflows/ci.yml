@@ -67,10 +67,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libxkbcommon-dev libwayland-dev libasound2-dev libfontconfig1-dev
-      - name: Build release binary
-        run: cargo build --release -p oxidemc-ui --locked
+      - name: Build release binaries
+        run: cargo build --release -p oxidemc-ui -p oxidemc-native --locked
       - name: Inspect dynamic links (verify zero OpenSSL linkage)
         run: |
-          ls -lh target/release/oxidemc
+          ls -lh target/release/oxidemc target/release/liboxidemc_native.so
           ldd target/release/oxidemc
           ! ldd target/release/oxidemc | grep -qi "libssl"

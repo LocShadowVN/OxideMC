@@ -213,3 +213,43 @@ pub async fn download_batch(
 
     Ok(())
 }
+
+/// Download & disk-cache a small icon or player avatar image (max 512 KiB) for instant UI display.
+pub async fn fetch_cached_image_bytes(
+    http: &Client,
+    cache_dir: &Path,
+    cache_key: &str,
+    url: &str,
+) -> CoreResult<Vec<u8>> {
+    let icons_dir = cache_dir.join("icons");
+    let safe_key: String = cache_key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let cached_path = icons_dir.join(format!("{safe_key}.img"));
+
+    if cached_path.exists()
+        && let Ok(bytes) = tokio::fs::read(&cached_path).await
+        && !bytes.is_empty()
+    {
+        return Ok(bytes);
+    }
+
+    let resp = http.get(url).send().await?.error_for_status()?;
+    let bytes = resp.bytes().await?.to_vec();
+    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+        return Err(CoreError::InvalidState(
+            "Ảnh icon trống hoặc vượt quá giới hạn 512 KiB".to_string(),
+        ));
+    }
+
+    tokio::fs::create_dir_all(&icons_dir).await?;
+    let _ = tokio::fs::write(&cached_path, &bytes).await;
+    Ok(bytes)
+}

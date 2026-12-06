@@ -233,6 +233,24 @@ fn create_instance_card<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Messag
             ]
             .align_y(Alignment::Center)
             .spacing(12),
+            divider(p),
+            row![
+                text_input(
+                    "Hoặc nhập tệp .mrpack cục bộ (hoặc kéo-thả file .mrpack vào cửa sổ)...",
+                    &app.mrpack_import_path
+                )
+                .on_input(Message::ImportMrpackPathChanged)
+                .on_submit(Message::ImportLocalMrpackSubmit)
+                .style(input_style(p))
+                .padding(8)
+                .width(Length::Fill),
+                button(text("Nhập .mrpack").size(13))
+                    .padding([8, 14])
+                    .style(secondary_button(p))
+                    .on_press(Message::ImportLocalMrpackSubmit),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         ]
         .spacing(12),
     )
@@ -332,6 +350,10 @@ fn instance_detail_panel<'a>(
             .padding([8, 12])
             .style(secondary_button(p))
             .on_press(Message::BackupInstanceWorlds(inst.id.clone())),
+        button(text("⬆ Xuất .mrpack").size(13))
+            .padding([8, 12])
+            .style(secondary_button(p))
+            .on_press(Message::ExportInstanceMrpack(inst.id.clone())),
         button(text("Thư mục").size(13))
             .padding([8, 12])
             .style(secondary_button(p))

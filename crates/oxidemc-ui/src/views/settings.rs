@@ -3,8 +3,11 @@ use crate::theme::{
     Palette, card_style, input_style, primary_button, secondary_button, subtle_box,
 };
 use crate::views::pill;
-use iced::widget::{button, column, container, row, scrollable, slider, text, text_input, toggler};
+use iced::widget::{
+    button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
+};
 use iced::{Alignment, Color, Element, Font, Length};
+use oxidemc_boost::BoostPreset;
 use oxidemc_core::config::ThemeMode;
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
@@ -172,9 +175,41 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     .style(card_style(p));
 
     // Performance & JVM defaults
+    let native_status = match &app.native_bridge_path {
+        Some(p_lib) => format!("Sẵn sàng ({})", p_lib.display()),
+        None => {
+            "Chưa đặt liboxidemc_native cạnh binary (tự bật trong bản Release/.deb)".to_string()
+        }
+    };
     let perf_card = container(
         column![
-            text("Hiệu năng & Bộ nhớ mặc định").size(16).color(p.text),
+            text("Hiệu năng, OxideBoost & Rust Native FFM")
+                .size(16)
+                .color(p.text),
+            row![
+                text("Chế độ tối ưu OxideBoost:")
+                    .size(13)
+                    .color(p.text)
+                    .width(Length::Fixed(240.0)),
+                pick_list(
+                    BoostPreset::ALL,
+                    Some(app.active_boost_preset()),
+                    Message::BoostPresetSelected
+                )
+                .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+            container(
+                text(format!(
+                    "Rust-in-Minecraft FFM Engine (Greedy Meshing / Frustum / 3D DDA): {native_status}"
+                ))
+                .size(12)
+                .color(p.accent),
+            )
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(subtle_box(p)),
             row![
                 text(format!(
                     "RAM tối thiểu mặc định: {} MB",

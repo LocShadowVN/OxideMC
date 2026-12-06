@@ -1,4 +1,5 @@
 use crate::hardware::HardwareProfile;
+use crate::profile::BoostPreset;
 use oxidemc_core::CoreResult;
 use oxidemc_core::download::DownloadProgress;
 use oxidemc_core::instance::{ContentKind, Instance};
@@ -38,6 +39,7 @@ pub async fn install_oxide_fps_stack(
     paths: &LauncherPaths,
     instance: &mut Instance,
     hw: &HardwareProfile,
+    preset: BoostPreset,
     progress_tx: Option<mpsc::UnboundedSender<DownloadProgress>>,
 ) -> CoreResult<OxideStackReport> {
     let mut installed = Vec::new();
@@ -72,7 +74,7 @@ pub async fn install_oxide_fps_stack(
         }
     }
 
-    let configs_written = apply_zero_impact_configs(&instance.game_dir(paths), hw)?;
+    let configs_written = apply_zero_impact_configs(&instance.game_dir(paths), hw, preset)?;
 
     Ok(OxideStackReport {
         installed,
@@ -81,19 +83,29 @@ pub async fn install_oxide_fps_stack(
     })
 }
 
-/// Write hardware-calibrated performance configs without changing vanilla visuals, FOV, or gameplay mechanics.
+/// Write hardware-calibrated performance configs without changing vanilla gameplay mechanics.
 pub fn apply_zero_impact_configs(
     instance_dir: &Path,
     hw: &HardwareProfile,
+    preset: BoostPreset,
 ) -> CoreResult<Vec<String>> {
     let config_dir = instance_dir.join("config");
     std::fs::create_dir_all(&config_dir)?;
     let mut written = Vec::new();
 
-    // 1. Hardware-tuned Sodium options (preserves full visual quality while maximizing frame throughput)
+    // 1. Hardware-tuned Sodium options (maximizes frame throughput while preserving gameplay parity)
     let sodium_cfg = config_dir.join("sodium-options.json");
-    if !sodium_cfg.exists() {
-        let chunk_threads = hw.recommended_chunk_threads();
+    if !sodium_cfg.exists() || preset == BoostPreset::PotatoPc {
+        let chunk_threads = if preset == BoostPreset::PotatoPc {
+            hw.recommended_chunk_threads().min(4)
+        } else {
+            hw.recommended_chunk_threads()
+        };
+        let render_ahead = if preset == BoostPreset::PotatoPc {
+            2
+        } else {
+            3
+        };
         let json = serde_json::json!({
             "performance": {
                 "chunk_builder_threads": chunk_threads,
@@ -107,7 +119,7 @@ pub fn apply_zero_impact_configs(
             "advanced": {
                 "enable_memory_tracing": false,
                 "use_advanced_staging_buffers": true,
-                "cpu_render_ahead_limit": 3
+                "cpu_render_ahead_limit": render_ahead
             },
             "notifications": {
                 "has_cleared_donation_button": true,
@@ -133,7 +145,7 @@ pub fn apply_zero_impact_configs(
         written.push("config/immediatelyfast.json".to_string());
     }
 
-    // 3. Non-gameplay options.txt defaults (uncap frame pacing; leave controls/FOV/renderDistance untouched)
+    // 3. Non-gameplay options.txt defaults (uncap frame pacing; PotatoPc also tunes light view distances)
     let options_path = instance_dir.join("options.txt");
     let existing = if options_path.exists() {
         std::fs::read_to_string(&options_path).unwrap_or_default()
@@ -141,7 +153,19 @@ pub fn apply_zero_impact_configs(
         String::new()
     };
     let mut lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
-    for (k, v) in [("enableVsync", "false"), ("maxFps", "260")] {
+    let pairs: &[(&str, &str)] = if preset == BoostPreset::PotatoPc {
+        &[
+            ("enableVsync", "false"),
+            ("maxFps", "260"),
+            ("renderDistance", "8"),
+            ("simulationDistance", "6"),
+            ("entityShadows", "false"),
+            ("particles", "1"),
+        ]
+    } else {
+        &[("enableVsync", "false"), ("maxFps", "260")]
+    };
+    for (k, v) in pairs {
         let prefix = format!("{k}:");
         if !lines.iter().any(|l| l.starts_with(&prefix)) {
             lines.push(format!("{k}:{v}"));
@@ -168,7 +192,7 @@ mod tests {
             gpu_vendor: GpuVendor::Nvidia,
             has_gamemode: true,
         };
-        let files = apply_zero_impact_configs(tmp.path(), &hw).unwrap();
+        let files = apply_zero_impact_configs(tmp.path(), &hw, BoostPreset::UltraFps).unwrap();
         assert_eq!(files.len(), 3);
 
         let sodium_raw =

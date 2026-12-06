@@ -21,6 +21,8 @@ pub struct LauncherConfig {
     pub auto_download_java: bool,
     pub run_automation_hooks: bool,
     pub close_launcher_on_launch: bool,
+    /// OxideBoost runtime preset key: `"ultra_fps"`, `"potato_pc"`, `"balanced"`, `"low_latency"`.
+    pub boost_preset: String,
     /// Optional custom Azure AD Client ID for Microsoft OAuth Device Code flow.
     /// Defaults to a public consumer client ID placeholder that users can override in Settings.
     pub microsoft_client_id: String,
@@ -39,6 +41,7 @@ impl Default for LauncherConfig {
             auto_download_java: true,
             run_automation_hooks: true,
             close_launcher_on_launch: false,
+            boost_preset: "ultra_fps".to_string(),
             microsoft_client_id: "00000000402b5328".to_string(),
             last_selected_instance: None,
         }

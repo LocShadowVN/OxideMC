@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.2.0)"
+        description: "Release tag (e.g. v0.3.0)"
         required: false
         type: string
 
@@ -28,17 +28,23 @@ jobs:
             target: x86_64-unknown-linux-gnu
             artifact_name: oxidemc-linux-x86_64
             bin: oxidemc
+            native_lib: liboxidemc_native.so
             archive: tar.gz
+            build_deb: true
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact_name: oxidemc-windows-x86_64
             bin: oxidemc.exe
+            native_lib: oxidemc_native.dll
             archive: zip
+            build_deb: false
           - os: macos-latest
             target: aarch64-apple-darwin
             artifact_name: oxidemc-macos-arm64
             bin: oxidemc
+            native_lib: liboxidemc_native.dylib
             archive: tar.gz
+            build_deb: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -56,10 +62,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libxkbcommon-dev libwayland-dev libasound2-dev libfontconfig1-dev
+            pkg-config libxkbcommon-dev libwayland-dev libasound2-dev libfontconfig1-dev dpkg-dev
 
-      - name: Build optimized release binary
-        run: cargo build --release --locked --target ${{ matrix.target }} -p oxidemc-ui
+      - name: Build optimized release launcher & Rust FFM native library
+        run: cargo build --release --locked --target ${{ matrix.target }} -p oxidemc-ui -p oxidemc-native
 
       - name: Package tar.gz (Unix)
         if: matrix.archive == 'tar.gz'
@@ -67,9 +73,53 @@ jobs:
         run: |
           mkdir -p dist/stage
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/stage/
+          cp "target/${{ matrix.target }}/release/${{ matrix.native_lib }}" dist/stage/
           cp README.md LICENSE dist/stage/
           tar -C dist/stage -czf "dist/${{ matrix.artifact_name }}.tar.gz" .
           (cd dist && sha256sum "${{ matrix.artifact_name }}.tar.gz" > "${{ matrix.artifact_name }}.tar.gz.sha256")
+
+      - name: Package Debian .deb (Linux amd64, zero-OpenSSL, zero-Java-apt dependency hell)
+        if: matrix.build_deb == true
+        shell: bash
+        run: |
+          VERSION=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+          PKG_DIR="dist/deb-root"
+          mkdir -p "$PKG_DIR/DEBIAN" \
+                   "$PKG_DIR/usr/bin" \
+                   "$PKG_DIR/usr/lib/oxidemc" \
+                   "$PKG_DIR/usr/share/applications" \
+                   "$PKG_DIR/usr/share/icons/hicolor/scalable/apps" \
+                   "$PKG_DIR/usr/share/doc/oxidemc"
+
+          install -m 0755 "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$PKG_DIR/usr/bin/oxidemc"
+          install -m 0644 "target/${{ matrix.target }}/release/${{ matrix.native_lib }}" "$PKG_DIR/usr/lib/oxidemc/liboxidemc_native.so"
+          install -m 0644 packaging/debian/oxidemc.desktop "$PKG_DIR/usr/share/applications/oxidemc.desktop"
+          install -m 0644 assets/oxidemc.svg "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/oxidemc.svg"
+          install -m 0644 LICENSE "$PKG_DIR/usr/share/doc/oxidemc/copyright"
+
+          INSTALLED_KB=$(du -sk "$PKG_DIR/usr" | cut -f1)
+          cat > "$PKG_DIR/DEBIAN/control" <<EOF
+          Package: oxidemc
+          Version: ${VERSION}
+          Section: games
+          Priority: optional
+          Architecture: amd64
+          Installed-Size: ${INSTALLED_KB}
+          Depends: libc6 (>= 2.35), libxkbcommon0, libfontconfig1
+          Recommends: libwayland-client0 | libx11-6, libvulkan1 | libgl1
+          Maintainer: OxideMC Contributors <oxidemc@users.noreply.github.com>
+          Homepage: https://github.com/LocShadowVN/OxideMC
+          Description: 100% Pure Rust Minecraft Launcher with Java 25, OxideBoost & Rhai Automation
+           Fast, lightweight native Minecraft launcher written 100% in Rust (iced 0.14).
+           Features Modrinth 1-click store, .mrpack import/export, isolated portable Java 25/21/17/8
+           runtimes (zero apt dependency hell), OxideBoost FPS engine, oxidemc-native FFM library,
+           and embedded Rhai scripting studio.
+          EOF
+
+          DEB_NAME="oxidemc_${VERSION}_amd64.deb"
+          dpkg-deb --build --root-owner-group "$PKG_DIR" "dist/${DEB_NAME}"
+          dpkg-deb --info "dist/${DEB_NAME}"
+          (cd dist && sha256sum "${DEB_NAME}" > "${DEB_NAME}.sha256")
 
       - name: Package zip (Windows)
         if: matrix.archive == 'zip'
@@ -77,6 +127,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/stage/
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.native_lib }}" dist/stage/
           Copy-Item README.md, LICENSE dist/stage/
           Compress-Archive -Path dist/stage/* -DestinationPath "dist/${{ matrix.artifact_name }}.zip" -Force
           $hash = (Get-FileHash "dist/${{ matrix.artifact_name }}.zip" -Algorithm SHA256).Hash.ToLower()
@@ -86,6 +137,7 @@ jobs:
         with:
           name: ${{ matrix.artifact_name }}
           path: |
+            dist/*.deb
             dist/*.tar.gz
             dist/*.zip
             dist/*.sha256
@@ -111,6 +163,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
+            artifacts/*.deb
             artifacts/*.tar.gz
             artifacts/*.zip
             artifacts/SHA256SUMS.txt

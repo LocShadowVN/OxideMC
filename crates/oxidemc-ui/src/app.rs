@@ -1,18 +1,18 @@
 use crate::theme::{Palette, iced_theme, page_bg};
 use crate::views;
 use chrono::Utc;
-use iced::widget::{column, container, row, text, text_editor};
+use iced::widget::{column, container, image, row, text, text_editor};
 use iced::{Element, Length, Subscription, Task, Theme};
 use oxidemc_boost::{
     BoostPreset, HardwareProfile, OxideStackReport, apply_plan_to_launch_spec, build_runtime_plan,
-    install_oxide_fps_stack,
+    install_oxide_fps_stack, locate_native_bridge_lib,
 };
 use oxidemc_core::auth::{
     Account, AccountStore, DeviceCodeResponse, DevicePollStatus, poll_microsoft_device_flow,
     refresh_microsoft_account, start_microsoft_device_flow,
 };
 use oxidemc_core::config::{LauncherConfig, ThemeMode};
-use oxidemc_core::download::DownloadProgress;
+use oxidemc_core::download::{DownloadProgress, fetch_cached_image_bytes};
 use oxidemc_core::instance::{ContentKind, InstalledFile, Instance, InstanceManager, ModLoader};
 use oxidemc_core::java::{
     JavaRuntime, RuntimeHealthReport, audit_runtime_dependencies, discover_java_runtimes,
@@ -24,14 +24,16 @@ use oxidemc_core::minecraft::{
 };
 use oxidemc_core::modrinth::{
     InstallReport, ModrinthHit, ProjectType, SearchQuery, SortOrder, UpdateReport,
-    install_mrpack_from_project, install_project_with_deps, search_projects, update_all_content,
+    export_instance_to_mrpack, install_mrpack_from_file, install_mrpack_from_project,
+    install_project_with_deps, search_projects, update_all_content,
 };
 use oxidemc_core::{LauncherContext, build_http_client};
 use oxidemc_script::{
     AutomationScript, ScriptExecutionResult, ScriptHook, ScriptStore, VisualAction,
     builtin_templates, compile_visual_actions_to_rhai, run_hook, run_script,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -157,7 +159,17 @@ pub enum Message {
     ToggleInstanceOxideBoost(bool),
     ApplyOxideBoostStack(String),
     OxideBoostStackFinished(Result<(Instance, OxideStackReport), String>),
+    ImportMrpackPathChanged(String),
+    ImportLocalMrpackSubmit,
+    FileDropped(PathBuf),
+    ExportInstanceMrpack(String),
+    ExportMrpackFinished(Result<String, String>),
     JumpToModrinthForInstance,
+    ImageLoaded {
+        key: String,
+        bytes: Option<Vec<u8>>,
+    },
+    BoostPresetSelected(BoostPreset),
 
     // Launch & Process lifecycle
     LaunchInstance(String),
@@ -316,10 +328,14 @@ pub struct OxideApp {
 
     // Settings, Hardware & Java
     pub hardware: HardwareProfile,
+    pub native_bridge_path: Option<PathBuf>,
     pub java_runtimes: Vec<JavaRuntime>,
     pub java_health: Vec<RuntimeHealthReport>,
     pub downloading_java: Option<u32>,
     pub boosting_fps: bool,
+    pub mrpack_import_path: String,
+    pub image_cache: HashMap<String, image::Handle>,
+    pub pending_images: HashSet<String>,
 }
 
 impl OxideApp {
@@ -435,15 +451,20 @@ impl OxideApp {
             ms_auth_busy: false,
 
             hardware,
+            native_bridge_path: locate_native_bridge_lib(),
             java_runtimes,
             java_health,
             downloading_java: None,
             boosting_fps: false,
+            mrpack_import_path: String::new(),
+            image_cache: HashMap::new(),
+            pending_images: HashSet::new(),
         };
 
         app.sync_selected_instance_fields();
 
-        // Background boot tasks: load Mojang manifest + initial popular Modrinth mods
+        // Background boot tasks: load Mojang manifest + initial Modrinth mods + player head avatars
+        let avatar_tasks = app.enqueue_account_avatar_tasks();
         let http1 = app.ctx.http.clone();
         let paths1 = app.ctx.paths.clone();
         let manifest_task = Task::perform(
@@ -467,7 +488,10 @@ impl OxideApp {
             Message::ModrinthSearchResult,
         );
 
-        (app, Task::batch([manifest_task, modrinth_task]))
+        (
+            app,
+            Task::batch([manifest_task, modrinth_task, avatar_tasks]),
+        )
     }
 
     pub fn title(&self) -> String {
@@ -488,6 +512,13 @@ impl OxideApp {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let ui_tick = iced::time::every(Duration::from_millis(200)).map(|_| Message::PollTick);
+        let file_drop = iced::event::listen_with(|event, _status, _id| {
+            if let iced::Event::Window(iced::window::Event::FileDropped(path)) = event {
+                Some(Message::FileDropped(path))
+            } else {
+                None
+            }
+        });
         if self.ms_device_flow.is_some() {
             let interval = self
                 .ms_device_flow
@@ -496,10 +527,89 @@ impl OxideApp {
                 .unwrap_or(5);
             let ms_poll = iced::time::every(Duration::from_secs(interval))
                 .map(|_| Message::MicrosoftPollTick);
-            Subscription::batch([ui_tick, ms_poll])
+            Subscription::batch([ui_tick, file_drop, ms_poll])
         } else {
-            ui_tick
+            Subscription::batch([ui_tick, file_drop])
         }
+    }
+
+    pub fn active_boost_preset(&self) -> BoostPreset {
+        BoostPreset::from_key(&self.config.boost_preset)
+    }
+
+    pub fn enqueue_image_fetch(&mut self, key: String, url: String) -> Task<Message> {
+        if self.image_cache.contains_key(&key) || !self.pending_images.insert(key.clone()) {
+            return Task::none();
+        }
+        let http = self.ctx.http.clone();
+        let cache_dir = self.ctx.paths.cache_dir();
+        Task::perform(
+            async move {
+                let bytes = fetch_cached_image_bytes(&http, &cache_dir, &key, &url)
+                    .await
+                    .ok();
+                Message::ImageLoaded { key, bytes }
+            },
+            |m| m,
+        )
+    }
+
+    fn enqueue_account_avatar_tasks(&mut self) -> Task<Message> {
+        let usernames: Vec<String> = self
+            .accounts
+            .accounts
+            .iter()
+            .map(|a| a.username.clone())
+            .collect();
+        let mut tasks = Vec::new();
+        for u in usernames {
+            let key = format!("avatar_{u}");
+            let url = format!("https://mc-heads.net/avatar/{}/64", urlencoding::encode(&u));
+            tasks.push(self.enqueue_image_fetch(key, url));
+        }
+        Task::batch(tasks)
+    }
+
+    fn start_local_mrpack_import(&mut self, path: PathBuf) -> Task<Message> {
+        if !path.is_file() {
+            self.set_banner(
+                StatusKind::Error,
+                format!("Không tìm thấy tệp .mrpack: {}", path.display()),
+            );
+            return Task::none();
+        }
+        let label = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("modpack.mrpack")
+            .to_string();
+        self.set_banner(
+            StatusKind::Info,
+            format!("Đang nhập Modpack cục bộ '{label}'..."),
+        );
+        let http = self.ctx.http.clone();
+        let paths = self.ctx.paths.clone();
+        let concurrency = self.config.download_concurrency;
+        let progress_tx = self.progress_tx.clone();
+        Task::perform(
+            async move {
+                let res = install_mrpack_from_file(
+                    &http,
+                    &paths,
+                    &path,
+                    None,
+                    concurrency,
+                    Some(progress_tx),
+                )
+                .await
+                .map_err(|e| e.to_string());
+                Message::ModrinthModpackFinished {
+                    project_id: label,
+                    result: res,
+                }
+            },
+            |m| m,
+        )
     }
 
     pub fn selected_instance(&self) -> Option<&Instance> {
@@ -995,13 +1105,21 @@ impl OxideApp {
                 let http = self.ctx.http.clone();
                 let paths = self.ctx.paths.clone();
                 let hw = self.hardware.clone();
+                let preset = self.active_boost_preset();
                 let progress_tx = self.progress_tx.clone();
                 Task::perform(
                     async move {
-                        install_oxide_fps_stack(&http, &paths, &mut inst, &hw, Some(progress_tx))
-                            .await
-                            .map(|rep| (inst, rep))
-                            .map_err(|e| e.to_string())
+                        install_oxide_fps_stack(
+                            &http,
+                            &paths,
+                            &mut inst,
+                            &hw,
+                            preset,
+                            Some(progress_tx),
+                        )
+                        .await
+                        .map(|rep| (inst, rep))
+                        .map_err(|e| e.to_string())
                     },
                     Message::OxideBoostStackFinished,
                 )
@@ -1026,6 +1144,86 @@ impl OxideApp {
                     }
                     Err(e) => self.set_banner(StatusKind::Error, format!("OxideBoost lỗi: {e}")),
                 }
+                Task::none()
+            }
+            Message::ImportMrpackPathChanged(v) => {
+                self.mrpack_import_path = v;
+                Task::none()
+            }
+            Message::ImportLocalMrpackSubmit => {
+                let raw = self.mrpack_import_path.trim().to_string();
+                if raw.is_empty() {
+                    return Task::none();
+                }
+                self.mrpack_import_path.clear();
+                self.start_local_mrpack_import(PathBuf::from(raw))
+            }
+            Message::FileDropped(path) => {
+                let is_mrpack = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("mrpack"))
+                    .unwrap_or(false);
+                if is_mrpack {
+                    self.start_local_mrpack_import(path)
+                } else {
+                    self.set_banner(
+                        StatusKind::Info,
+                        format!(
+                            "Chỉ hỗ trợ kéo-thả tệp Modpack `.mrpack` (đã nhận: {}).",
+                            path.display()
+                        ),
+                    );
+                    Task::none()
+                }
+            }
+            Message::ExportInstanceMrpack(id) => {
+                let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
+                    return Task::none();
+                };
+                let paths = self.ctx.paths.clone();
+                let dest = paths.backups_dir().join(format!(
+                    "{}.mrpack",
+                    oxidemc_core::instance::sanitize_id(&inst.name)
+                ));
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            export_instance_to_mrpack(&paths, &inst, &dest)
+                                .map(|p| p.display().to_string())
+                                .map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Message::ExportMrpackFinished,
+                )
+            }
+            Message::ExportMrpackFinished(res) => {
+                match res {
+                    Ok(path) => self.set_banner(
+                        StatusKind::Success,
+                        format!("Đã xuất Instance thành Modpack `.mrpack` tại: {path}"),
+                    ),
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Xuất .mrpack lỗi: {e}")),
+                }
+                Task::none()
+            }
+            Message::ImageLoaded { key, bytes } => {
+                self.pending_images.remove(&key);
+                if let Some(data) = bytes {
+                    self.image_cache
+                        .insert(key, image::Handle::from_bytes(data));
+                }
+                Task::none()
+            }
+            Message::BoostPresetSelected(preset) => {
+                self.config.boost_preset = preset.key().to_string();
+                let _ = self.config.save(&self.ctx.paths.config_file());
+                self.set_banner(
+                    StatusKind::Success,
+                    format!("Đã chọn chế độ OxideBoost: {preset}"),
+                );
                 Task::none()
             }
             Message::JumpToModrinthForInstance => {
@@ -1146,7 +1344,7 @@ impl OxideApp {
                                 spec.java_major,
                                 max_ram,
                                 &spec.working_dir,
-                                BoostPreset::UltraFps,
+                                BoostPreset::from_key(&config.boost_preset),
                             );
                             apply_plan_to_launch_spec(&mut spec, &plan);
                             for note in &plan.summary_notes {
@@ -1303,8 +1501,22 @@ impl OxideApp {
                 self.modrinth_loading = false;
                 match res {
                     Ok((hits, total)) => {
+                        let icon_jobs: Vec<(String, String)> = hits
+                            .iter()
+                            .filter_map(|h| {
+                                h.icon_url
+                                    .as_deref()
+                                    .filter(|u| !u.is_empty())
+                                    .map(|u| (format!("mod_{}", h.project_id), u.to_string()))
+                            })
+                            .collect();
                         self.modrinth_hits = hits;
                         self.modrinth_total = total;
+                        let tasks: Vec<Task<Message>> = icon_jobs
+                            .into_iter()
+                            .map(|(k, u)| self.enqueue_image_fetch(k, u))
+                            .collect();
+                        return Task::batch(tasks);
                     }
                     Err(e) => {
                         self.set_banner(StatusKind::Error, format!("Tìm Modrinth lỗi: {e}"));
@@ -1748,6 +1960,7 @@ impl OxideApp {
                             StatusKind::Success,
                             format!("Đã thêm và kích hoạt tài khoản Offline '{name}'."),
                         );
+                        return self.enqueue_account_avatar_tasks();
                     }
                     Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
                 }

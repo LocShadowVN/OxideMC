@@ -1,0 +1,12 @@
+[package]
+name = "oxidemc-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Incremental Rust native acceleration kernels for Minecraft via Java 25 FFM API (Greedy Meshing, Frustum Culling, 3D DDA Occlusion, Morton Z-Order)"
+
+[lib]
+name = "oxidemc_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]

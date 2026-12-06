@@ -1,7 +1,7 @@
 use crate::app::{Message, NavTab, OxideApp};
 use crate::theme::{Palette, nav_button, sidebar_style, subtle_box};
 use crate::views::{divider, pill};
-use iced::widget::{button, column, container, progress_bar, row, text};
+use iced::widget::{button, column, container, image, progress_bar, row, text};
 use iced::{Alignment, Color, Element, Length};
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
@@ -110,22 +110,54 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 p.warn,
             )
         };
+        let avatar_key = format!("avatar_{}", acc.username);
+        let avatar_widget: Element<'a, Message> =
+            if let Some(handle) = app.image_cache.get(&avatar_key) {
+                image(handle.clone())
+                    .width(Length::Fixed(34.0))
+                    .height(Length::Fixed(34.0))
+                    .into()
+            } else {
+                let ch = acc
+                    .username
+                    .chars()
+                    .next()
+                    .unwrap_or('P')
+                    .to_ascii_uppercase()
+                    .to_string();
+                container(text(ch).size(15).color(p.accent))
+                    .width(Length::Fixed(34.0))
+                    .height(Length::Fixed(34.0))
+                    .center_x(Length::Fixed(34.0))
+                    .center_y(Length::Fixed(34.0))
+                    .style(crate::theme::badge_style(
+                        Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.2),
+                        p.accent,
+                    ))
+                    .into()
+            };
         container(
-            column![
-                row![
-                    text(&acc.username)
-                        .size(14)
-                        .color(p.text)
-                        .width(Length::Fill),
-                    kind_pill
+            row![
+                avatar_widget,
+                column![
+                    row![
+                        text(&acc.username)
+                            .size(13)
+                            .color(p.text)
+                            .width(Length::Fill),
+                        kind_pill
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(6),
+                    text(&acc.uuid[..13.min(acc.uuid.len())])
+                        .size(11)
+                        .color(p.text_muted),
                 ]
-                .align_y(Alignment::Center)
-                .spacing(6),
-                text(&acc.uuid[..13.min(acc.uuid.len())])
-                    .size(11)
-                    .color(p.text_muted),
+                .spacing(3)
+                .width(Length::Fill),
             ]
-            .spacing(4),
+            .spacing(8)
+            .align_y(Alignment::Center),
         )
         .padding(10)
         .width(Length::Fill)

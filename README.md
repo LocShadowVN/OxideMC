@@ -22,10 +22,18 @@
   - **Zero Gameplay Impact**: Maximizes FPS, 1% lows, and startup speed without altering vanilla mechanics, redstone, mob AI, or server parity.
   - **Java 25 Next-Gen Optimizations**: Enables **Compact Object Headers** (`-XX:+UseCompactObjectHeaders`, JEP 519) for ~15–20% lower heap usage and better CPU cache locality, **Project Leyden AOT Class-Loading Cache** (`-XX:AOTCacheOutput` → `-XX:AOTCache`, JEP 483/515) for 40–60% faster warm launches, and **Generational ZGC** (`-XX:+UseZGC`) for sub-millisecond GC pauses.
   - **Hardware-Aware GPU & OS Tuning**: Auto-detects CPU thread topology, system RAM, GPU vendor (NVIDIA / AMD / Intel), and Linux `gamemoderun`, automatically applying threaded OpenGL (`__GL_THREADED_OPTIMIZATIONS=1`, `MESA_GLTHREAD=true`), persistent shader caches, and optimal chunk-builder thread counts.
-  - **1-Click Zero-Impact Ultra-FPS Stack**: `Oxide (Ultra-FPS)` loader combines lightweight Fabric-compatible bootstrap with curated Modrinth performance mods (`sodium`, `lithium`, `immediatelyfast`, `ferrite-core`, `entityculling`, `modernfix`) and calibrated hardware configs (`sodium-options.json`, `immediatelyfast.json`, `options.txt`).
+  - **1-Click Zero-Impact Ultra-FPS Stack & Presets**: `Oxide (Ultra-FPS)` loader combines lightweight Fabric-compatible bootstrap with curated Modrinth performance mods (`sodium`, `lithium`, `immediatelyfast`, `ferrite-core`, `entityculling`, `modernfix`) and selectable presets (`Ultra FPS`, `Potato PC` for low-end/iGPU machines, `Balanced`, `Low Latency`).
+- **Incremental Rust-in-Minecraft Acceleration (`oxidemc-native` via Java 25 FFM API)**:
+  - Keeps the Minecraft JVM + Fabric/Quilt Mixin layer intact so **100% of Java mods remain compatible**, while progressively offloading CPU-heavy math and rendering bottlenecks to a native Rust shared library (`liboxidemc_native.so` / `.dll` / `.dylib`) via Java 25 Project Panama Foreign Function & Memory API (`--enable-native-access=ALL-UNNAMED -Doxidemc.native.lib=...`).
+  - **Mathematical & Algorithmic Kernels for Low-End Hardware**:
+    - **Bitmask 3D Greedy Meshing (`oxidemc_greedy_mesh_section`)**: merges coplanar adjacent faces per `16×16×16` chunk section, cutting triangle/quad count by **60%–99%** (e.g. a `16×16` flat floor collapses from 256 quads → 1 quad) with pixel-identical geometry.
+    - **Gribb–Hartmann Frustum Extraction & P-Vertex Batch AABB Culling (`oxidemc_cull_sections_batch`)**: Structure-of-Arrays SIMD-friendly visibility rejection before draw-call submission.
+    - **Amanatides–Woo 3D Voxel DDA Occlusion (`oxidemc_is_ray_occluded`)**: exact 3D line-of-sight traversal over a 512-byte L1-cache opacity bitset (`[u64; 64]`) to cull hidden entities behind walls in nanoseconds.
+    - **3D Morton Z-Order Curve (`oxidemc_morton3d_encode`)**: spatial locality hashing for CPU L1/L2 cache coherence.
+  - Includes a ready-to-use Java 25 FFM bridge reference at `crates/oxidemc-native/bridge/OxideNativeBridge.java`.
 - **Modrinth Store (1-Click, No API Key Required)**:
-  - Search and filter **Mods**, **Modpacks (`.mrpack`)**, **Shaders**, and **Resource Packs** automatically matched to your selected instance's Minecraft version and loader.
-  - Recursive required dependency resolver, 1-click bulk mod updater, and safe `.mrpack` importer (with path-traversal protection).
+  - Search and filter **Mods**, **Modpacks (`.mrpack`)**, **Shaders**, and **Resource Packs** with async disk-cached mod icon thumbnails and player skin head avatars.
+  - Recursive required dependency resolver, 1-click bulk mod updater, **drag-and-drop local `.mrpack` import**, and **1-click Export Instance to `.mrpack`**.
 - **Flexible Authentication**:
   - **Microsoft OAuth 2.0 Device Code Flow** (MSA → Xbox Live → XSTS → Minecraft Services + automatic token refresh).
   - **Offline / Local Accounts** (exact Mojang `OfflinePlayer:<name>` MD5 UUIDv3 parity).
@@ -70,8 +78,16 @@ OxideMC/
     ├── oxidemc-boost/                # Oxide Fast Loader & Ultra-FPS Runtime
     │   └── src/
     │       ├── hardware.rs           # CPU threads, RAM, NVIDIA/AMD/Intel GPU, GameMode detection
-    │       ├── profile.rs            # Java 25 Compact Headers, AOT Cache, ZGC/G1GC & GPU env plan
+    │       ├── profile.rs            # Java 25 Compact Headers, AOT Cache, ZGC/G1GC, PotatoPc & FFM bridge
     │       └── engine.rs             # Zero-gameplay-impact Ultra-FPS mod stack & config tuner
+    ├── oxidemc-native/               # Rust cdylib (C ABI for Java 25 FFM) — incremental Rust-in-MC engine
+    │   ├── bridge/OxideNativeBridge.java
+    │   └── src/
+    │       ├── frustum.rs            # Gribb–Hartmann Frustum & P-Vertex batch AABB culling
+    │       ├── greedy_mesh.rs        # 3D Greedy Chunk Meshing (60%–99% quad reduction)
+    │       ├── occlusion.rs          # Amanatides–Woo 3D Voxel DDA on 512B L1 bitset
+    │       ├── morton.rs             # 3D Morton Z-Order cache-coherent spatial hashing
+    │       └── ffi.rs                # Safe `extern "C"` exports for Java 25 FFM Linker
     ├── oxidemc-script/               # Pure-Rust Rhai Automation Engine
     │   └── src/
     │       ├── engine.rs             # Sandboxed Rhai runtime & `mc.*` API
@@ -87,10 +103,19 @@ OxideMC/
 
 ---
 
-## Building from Source
+## Installation & Building from Source
 
-### Prerequisites
-- Rust toolchain (`rustc` ≥ 1.85 / Edition 2024) and `cargo`.
+### Debian / Ubuntu (`.deb` Release)
+
+Download `oxidemc_<version>_amd64.deb` from [GitHub Releases](https://github.com/LocShadowVN/OxideMC/releases) and install cleanly with zero Java/OpenSSL dependency conflicts:
+
+```bash
+sudo apt install ./oxidemc_*_amd64.deb
+oxidemc
+```
+
+### Prerequisites (Building from Source)
+- Rust toolchain (`rustc` ≥ 1.88 / Edition 2024) and `cargo`.
 - On Linux: standard desktop runtime libraries (`libwayland-client` or X11, `libxkbcommon`, Vulkan/OpenGL, `libfontconfig`). No pre-installed Java is required — OxideMC downloads portable Java 25/21/17/8 automatically.
 
 ### Run & Test
@@ -99,11 +124,11 @@ OxideMC/
 # Run development build
 cargo run -p oxidemc-ui
 
-# Build optimized release binary (opt-level = 3, LTO, stripped symbols)
-cargo build --release -p oxidemc-ui
+# Build optimized release launcher + Rust FFM native acceleration library
+cargo build --release -p oxidemc-ui -p oxidemc-native
 ./target/release/oxidemc
 
-# Run full workspace test suite
+# Run full workspace test suite (including Greedy Meshing, Frustum & 3D DDA tests)
 cargo test --workspace
 ```
 

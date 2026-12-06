@@ -767,6 +767,107 @@ pub async fn install_mrpack_from_file(
     Ok(instance)
 }
 
+/// Export an existing `Instance` (loader metadata, mods, configs, shaders & resourcepacks)
+/// into a portable Modrinth `.mrpack` archive.
+pub fn export_instance_to_mrpack(
+    paths: &LauncherPaths,
+    instance: &Instance,
+    dest_mrpack: &Path,
+) -> CoreResult<PathBuf> {
+    use std::io::{Read, Write};
+    use zip::write::SimpleFileOptions;
+
+    if let Some(parent) = dest_mrpack.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let mut deps = HashMap::new();
+    deps.insert("minecraft".to_string(), instance.mc_version.clone());
+    if let Some(lv) = &instance.loader_version {
+        match instance.loader {
+            ModLoader::Oxide | ModLoader::Fabric => {
+                deps.insert("fabric-loader".to_string(), lv.clone());
+            }
+            ModLoader::Quilt => {
+                deps.insert("quilt-loader".to_string(), lv.clone());
+            }
+            ModLoader::NeoForge => {
+                deps.insert("neoforge".to_string(), lv.clone());
+            }
+            ModLoader::Forge => {
+                deps.insert("forge".to_string(), lv.clone());
+            }
+            ModLoader::Vanilla => {}
+        }
+    }
+
+    let index_json = serde_json::json!({
+        "formatVersion": 1,
+        "game": "minecraft",
+        "versionId": chrono::Utc::now().format("%Y.%m.%d-%H%M").to_string(),
+        "name": instance.name,
+        "summary": format!("Exported from OxideMC (MC {} • {})", instance.mc_version, instance.loader.display_name()),
+        "files": [],
+        "dependencies": deps,
+    });
+
+    let file = std::fs::File::create(dest_mrpack)?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .unix_permissions(0o644);
+
+    zip.start_file("modrinth.index.json", options)?;
+    zip.write_all(serde_json::to_string_pretty(&index_json)?.as_bytes())?;
+
+    let game_dir = instance.game_dir(paths);
+    let mut buf = Vec::new();
+    for folder in ["mods", "config", "shaderpacks", "resourcepacks"] {
+        let dir = game_dir.join(folder);
+        if dir.exists() {
+            pack_override_dir(&game_dir, &dir, &mut zip, options, &mut buf)?;
+        }
+    }
+    let options_txt = game_dir.join("options.txt");
+    if options_txt.is_file() {
+        zip.start_file("overrides/options.txt", options)?;
+        buf.clear();
+        std::fs::File::open(options_txt)?.read_to_end(&mut buf)?;
+        zip.write_all(&buf)?;
+    }
+
+    zip.finish()?;
+    Ok(dest_mrpack.to_path_buf())
+}
+
+fn pack_override_dir(
+    game_dir: &Path,
+    current: &Path,
+    zip: &mut zip::ZipWriter<std::fs::File>,
+    options: zip::write::SimpleFileOptions,
+    buf: &mut Vec<u8>,
+) -> CoreResult<()> {
+    use std::io::{Read, Write};
+    for entry in std::fs::read_dir(current)? {
+        let entry = entry?;
+        let p = entry.path();
+        let rel = p
+            .strip_prefix(game_dir)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if p.is_dir() {
+            pack_override_dir(game_dir, &p, zip, options, buf)?;
+        } else if p.is_file() && !rel.ends_with(".part") {
+            zip.start_file(format!("overrides/{rel}"), options)?;
+            buf.clear();
+            std::fs::File::open(&p)?.read_to_end(buf)?;
+            zip.write_all(buf)?;
+        }
+    }
+    Ok(())
+}
+
 /// Safely join a relative path inside a base directory, rejecting `..` or absolute paths.
 pub fn safe_join(base: &Path, rel: &str) -> CoreResult<PathBuf> {
     let p = Path::new(rel);
@@ -813,5 +914,35 @@ mod tests {
         assert!(safe_join(base, "mods/sodium.jar").is_ok());
         assert!(safe_join(base, "../evil.sh").is_err());
         assert!(safe_join(base, "/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn exports_instance_to_valid_mrpack_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = LauncherPaths::new(tmp.path().to_path_buf());
+        paths.ensure_all().unwrap();
+        let mgr = InstanceManager::new(&paths);
+        let inst = Instance::new(
+            "Oxide Pack",
+            "26.3",
+            ModLoader::Oxide,
+            Some("0.16.10".into()),
+        );
+        mgr.create(&inst).unwrap();
+        std::fs::write(
+            inst.content_dir(&paths, ContentKind::Mod)
+                .join("sodium.jar"),
+            b"fake-mod-bytes",
+        )
+        .unwrap();
+
+        let out_mrpack = tmp.path().join("export.mrpack");
+        export_instance_to_mrpack(&paths, &inst, &out_mrpack).unwrap();
+        assert!(out_mrpack.exists());
+
+        let f = std::fs::File::open(&out_mrpack).unwrap();
+        let mut zip = zip::ZipArchive::new(f).unwrap();
+        assert!(zip.by_name("modrinth.index.json").is_ok());
+        assert!(zip.by_name("overrides/mods/sodium.jar").is_ok());
     }
 }

@@ -3,7 +3,7 @@ use crate::theme::{
     Palette, card_style, danger_button, input_style, primary_button, secondary_button, subtle_box,
 };
 use crate::views::pill;
-use iced::widget::{button, column, container, row, scrollable, text, text_input};
+use iced::widget::{button, column, container, image, row, scrollable, text, text_input};
 use iced::{Alignment, Color, Element, Font, Length};
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
@@ -180,8 +180,33 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     .on_press(Message::RemoveAccount(acc.id.clone())),
             );
 
+            let avatar_key = format!("avatar_{}", acc.username);
+            let avatar_widget: Element<'a, Message> =
+                if let Some(handle) = app.image_cache.get(&avatar_key) {
+                    image(handle.clone())
+                        .width(Length::Fixed(40.0))
+                        .height(Length::Fixed(40.0))
+                        .into()
+                } else {
+                    let ch = acc
+                        .username
+                        .chars()
+                        .next()
+                        .unwrap_or('P')
+                        .to_ascii_uppercase()
+                        .to_string();
+                    container(text(ch).size(18).color(p.accent))
+                        .width(Length::Fixed(40.0))
+                        .height(Length::Fixed(40.0))
+                        .center_x(Length::Fixed(40.0))
+                        .center_y(Length::Fixed(40.0))
+                        .style(subtle_box(p))
+                        .into()
+                };
+
             let card = container(
                 row![
+                    avatar_widget,
                     column![
                         row![text(&acc.username).size(16).color(p.text), type_badge]
                             .spacing(8)

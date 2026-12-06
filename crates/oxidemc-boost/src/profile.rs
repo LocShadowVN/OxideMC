@@ -8,8 +8,78 @@ use std::path::{Path, PathBuf};
 pub enum BoostPreset {
     #[default]
     UltraFps,
+    PotatoPc,
     Balanced,
     LowLatency,
+}
+
+impl BoostPreset {
+    pub const ALL: &'static [BoostPreset] = &[
+        BoostPreset::UltraFps,
+        BoostPreset::PotatoPc,
+        BoostPreset::Balanced,
+        BoostPreset::LowLatency,
+    ];
+
+    pub fn key(&self) -> &'static str {
+        match self {
+            BoostPreset::UltraFps => "ultra_fps",
+            BoostPreset::PotatoPc => "potato_pc",
+            BoostPreset::Balanced => "balanced",
+            BoostPreset::LowLatency => "low_latency",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Self {
+        match k {
+            "potato_pc" => BoostPreset::PotatoPc,
+            "balanced" => BoostPreset::Balanced,
+            "low_latency" => BoostPreset::LowLatency,
+            _ => BoostPreset::UltraFps,
+        }
+    }
+}
+
+impl std::fmt::Display for BoostPreset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = match self {
+            BoostPreset::UltraFps => "Ultra FPS (Cân bằng tối đa)",
+            BoostPreset::PotatoPc => "Potato PC (Máy yếu / iGPU / RAM thấp)",
+            BoostPreset::Balanced => "Balanced (Ổn định)",
+            BoostPreset::LowLatency => "Low Latency (Giảm giật frame tối đa)",
+        };
+        f.write_str(label)
+    }
+}
+
+/// Locate the compiled `oxidemc-native` dynamic library next to the executable or in system paths.
+pub fn locate_native_bridge_lib() -> Option<PathBuf> {
+    let lib_name = if cfg!(target_os = "windows") {
+        "oxidemc_native.dll"
+    } else if cfg!(target_os = "macos") {
+        "liboxidemc_native.dylib"
+    } else {
+        "liboxidemc_native.so"
+    };
+
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for candidate in [
+            dir.join(lib_name),
+            dir.join("../lib/oxidemc").join(lib_name),
+            dir.join("../lib").join(lib_name),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let sys_linux = Path::new("/usr/lib/oxidemc").join(lib_name);
+    if sys_linux.is_file() {
+        return Some(sys_linux);
+    }
+    None
 }
 
 #[derive(Debug, Clone)]
@@ -35,7 +105,22 @@ pub fn build_runtime_plan(
     let mut notes = Vec::new();
 
     let gc_threads = (hw.cpu_threads / 2).clamp(2, 8);
-    let use_zgc = java_major >= 21 && max_ram_mb >= 4096 && hw.cpu_threads >= 6;
+    let use_zgc = preset != BoostPreset::PotatoPc
+        && java_major >= 21
+        && max_ram_mb >= 4096
+        && hw.cpu_threads >= 6;
+
+    // 0. Java 22+/25 Project Panama FFM native bridge hook (`oxidemc-native`)
+    if java_major >= 22 {
+        jvm.push("--enable-native-access=ALL-UNNAMED".to_string());
+        if let Some(native_lib) = locate_native_bridge_lib() {
+            jvm.push(format!("-Doxidemc.native.lib={}", native_lib.display()));
+            notes.push(format!(
+                "Rust Native FFM Bridge attached ({})",
+                native_lib.display()
+            ));
+        }
+    }
 
     // 1. Java 25+ next-gen JVM features (Project Lilliput JEP 519 + Project Leyden JEP 483/515)
     let mut aot_cache_path = None;
@@ -83,7 +168,7 @@ pub fn build_runtime_plan(
         jvm.push("-XX:+UseG1GC".to_string());
         jvm.push("-XX:+ParallelRefProcEnabled".to_string());
         let pause_ms = match preset {
-            BoostPreset::LowLatency => 25,
+            BoostPreset::LowLatency | BoostPreset::PotatoPc => 25,
             BoostPreset::UltraFps => 35,
             BoostPreset::Balanced => 50,
         };
@@ -122,7 +207,10 @@ pub fn build_runtime_plan(
             }
             GpuVendor::Amd | GpuVendor::Intel => {
                 env.insert("MESA_GLTHREAD".into(), "true".into());
-                if preset == BoostPreset::UltraFps || preset == BoostPreset::LowLatency {
+                if matches!(
+                    preset,
+                    BoostPreset::UltraFps | BoostPreset::LowLatency | BoostPreset::PotatoPc
+                ) {
                     env.insert("vblank_mode".into(), "0".into());
                 }
                 notes.push(format!(

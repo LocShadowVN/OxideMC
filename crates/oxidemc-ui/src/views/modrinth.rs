@@ -4,7 +4,7 @@ use crate::theme::{
 };
 use crate::views::{format_downloads, pill};
 use iced::widget::{
-    button, column, container, pick_list, row, scrollable, text, text_input, toggler,
+    button, column, container, image, pick_list, row, scrollable, text, text_input, toggler,
 };
 use iced::{Alignment, Color, Element, Length};
 use oxidemc_core::modrinth::{ProjectType, SortOrder};
@@ -175,8 +175,32 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     .on_press(Message::ModrinthInstallHit(hit.clone()))
             };
 
+            let icon_key = format!("mod_{}", hit.project_id);
+            let thumb: Element<'a, Message> = if let Some(handle) = app.image_cache.get(&icon_key) {
+                image(handle.clone())
+                    .width(Length::Fixed(48.0))
+                    .height(Length::Fixed(48.0))
+                    .into()
+            } else {
+                let initial = hit
+                    .title
+                    .chars()
+                    .next()
+                    .unwrap_or('M')
+                    .to_ascii_uppercase()
+                    .to_string();
+                container(text(initial).size(20).color(p.accent))
+                    .width(Length::Fixed(48.0))
+                    .height(Length::Fixed(48.0))
+                    .center_x(Length::Fixed(48.0))
+                    .center_y(Length::Fixed(48.0))
+                    .style(subtle_box(p))
+                    .into()
+            };
+
             let card = container(
                 row![
+                    thumb,
                     column![
                         row![
                             text(&hit.title).size(16).color(p.text),

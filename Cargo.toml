@@ -3,12 +3,13 @@ resolver = "2"
 members = [
     "crates/oxidemc-core",
     "crates/oxidemc-boost",
+    "crates/oxidemc-native",
     "crates/oxidemc-script",
     "crates/oxidemc-ui",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-only"
 authors = ["OxideMC Contributors"]
