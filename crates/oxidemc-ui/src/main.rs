@@ -1,0 +1,22 @@
+mod app;
+mod theme;
+mod views;
+
+use app::OxideApp;
+use iced::Size;
+
+fn main() -> iced::Result {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,wgpu=warn,iced=warn")),
+        )
+        .try_init();
+
+    iced::application(OxideApp::boot, OxideApp::update, OxideApp::view)
+        .title(OxideApp::title)
+        .theme(OxideApp::theme)
+        .subscription(OxideApp::subscription)
+        .window_size(Size::new(1240.0, 780.0))
+        .run()
+}

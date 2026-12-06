@@ -1,0 +1,215 @@
+use crate::{CoreError, CoreResult};
+use futures_util::StreamExt;
+use reqwest::Client;
+use sha1::{Digest as Sha1Digest, Sha1};
+use sha2::Sha512;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{Semaphore, mpsc};
+
+#[derive(Debug, Clone)]
+pub enum Checksum {
+    Sha1(String),
+    Sha512(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadTask {
+    pub url: String,
+    pub dest: PathBuf,
+    pub checksum: Option<Checksum>,
+    pub expected_size: Option<u64>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadProgress {
+    pub completed_files: usize,
+    pub total_files: usize,
+    pub downloaded_bytes: u64,
+    pub current_label: String,
+}
+
+impl DownloadProgress {
+    pub fn fraction(&self) -> f32 {
+        if self.total_files == 0 {
+            1.0
+        } else {
+            self.completed_files as f32 / self.total_files as f32
+        }
+    }
+}
+
+/// Verify an existing file on disk against an optional checksum.
+pub fn verify_file(path: &Path, checksum: &Option<Checksum>) -> CoreResult<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let Some(expected) = checksum else {
+        return Ok(path.metadata().map(|m| m.len() > 0).unwrap_or(false));
+    };
+
+    let bytes = std::fs::read(path)?;
+    let matches = match expected {
+        Checksum::Sha1(exp) => {
+            let actual = hex::encode(Sha1::digest(&bytes));
+            actual.eq_ignore_ascii_case(exp)
+        }
+        Checksum::Sha512(exp) => {
+            let actual = hex::encode(Sha512::digest(&bytes));
+            actual.eq_ignore_ascii_case(exp)
+        }
+    };
+    Ok(matches)
+}
+
+/// Download a single file with atomic `.part` swap, retries, and hash validation.
+pub async fn download_file(
+    http: &Client,
+    task: &DownloadTask,
+    bytes_counter: Option<&Arc<AtomicU64>>,
+) -> CoreResult<()> {
+    if verify_file(&task.dest, &task.checksum)? {
+        return Ok(());
+    }
+
+    if let Some(parent) = task.dest.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+
+    let max_attempts = 3usize;
+    let mut last_err: Option<CoreError> = None;
+
+    for attempt in 1..=max_attempts {
+        match download_once(http, task, bytes_counter).await {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                tracing::warn!(
+                    "Download attempt {attempt}/{max_attempts} failed for {}: {err}",
+                    task.url
+                );
+                last_err = Some(err);
+                if attempt < max_attempts {
+                    tokio::time::sleep(std::time::Duration::from_millis(400 * attempt as u64))
+                        .await;
+                }
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| CoreError::Api(format!("Failed to download {}", task.url))))
+}
+
+async fn download_once(
+    http: &Client,
+    task: &DownloadTask,
+    bytes_counter: Option<&Arc<AtomicU64>>,
+) -> CoreResult<()> {
+    let resp = http.get(&task.url).send().await?.error_for_status()?;
+    let tmp_path = task.dest.with_extension(format!(
+        "{}.part",
+        task.dest
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("tmp")
+    ));
+
+    let mut file = tokio::fs::File::create(&tmp_path).await?;
+    let mut stream = resp.bytes_stream();
+    let mut sha1_hasher = matches!(task.checksum, Some(Checksum::Sha1(_))).then(Sha1::new);
+    let mut sha512_hasher = matches!(task.checksum, Some(Checksum::Sha512(_))).then(Sha512::new);
+
+    while let Some(chunk) = stream.next().await {
+        let data = chunk?;
+        file.write_all(&data).await?;
+        if let Some(h) = &mut sha1_hasher {
+            h.update(&data);
+        }
+        if let Some(h) = &mut sha512_hasher {
+            h.update(&data);
+        }
+        if let Some(counter) = bytes_counter {
+            counter.fetch_add(data.len() as u64, Ordering::Relaxed);
+        }
+    }
+    file.flush().await?;
+    drop(file);
+
+    if let Some(Checksum::Sha1(expected)) = &task.checksum {
+        let actual = hex::encode(sha1_hasher.unwrap().finalize());
+        if !actual.eq_ignore_ascii_case(expected) {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(CoreError::ChecksumMismatch {
+                path: task.dest.display().to_string(),
+                expected: expected.clone(),
+                actual,
+            });
+        }
+    } else if let Some(Checksum::Sha512(expected)) = &task.checksum {
+        let actual = hex::encode(sha512_hasher.unwrap().finalize());
+        if !actual.eq_ignore_ascii_case(expected) {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(CoreError::ChecksumMismatch {
+                path: task.dest.display().to_string(),
+                expected: expected.clone(),
+                actual,
+            });
+        }
+    }
+
+    tokio::fs::rename(&tmp_path, &task.dest).await?;
+    Ok(())
+}
+
+/// Download many files concurrently using bounded semaphore concurrency.
+pub async fn download_batch(
+    http: Client,
+    tasks: Vec<DownloadTask>,
+    concurrency: usize,
+    progress_tx: Option<mpsc::UnboundedSender<DownloadProgress>>,
+) -> CoreResult<()> {
+    let total = tasks.len();
+    if total == 0 {
+        return Ok(());
+    }
+
+    let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 32)));
+    let completed = Arc::new(AtomicUsize::new(0));
+    let downloaded_bytes = Arc::new(AtomicU64::new(0));
+    let mut handles = Vec::with_capacity(total);
+
+    for task in tasks {
+        let permit_sem = sem.clone();
+        let http = http.clone();
+        let completed = completed.clone();
+        let downloaded_bytes = downloaded_bytes.clone();
+        let progress_tx = progress_tx.clone();
+
+        handles.push(tokio::spawn(async move {
+            let _permit = permit_sem
+                .acquire()
+                .await
+                .map_err(|_| CoreError::InvalidState("Download semaphore closed".to_string()))?;
+            download_file(&http, &task, Some(&downloaded_bytes)).await?;
+            let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Some(tx) = &progress_tx {
+                let _ = tx.send(DownloadProgress {
+                    completed_files: done,
+                    total_files: total,
+                    downloaded_bytes: downloaded_bytes.load(Ordering::Relaxed),
+                    current_label: task.label.clone(),
+                });
+            }
+            Ok::<(), CoreError>(())
+        }));
+    }
+
+    for h in handles {
+        h.await
+            .map_err(|e| CoreError::InvalidState(format!("Download task panicked: {e}")))??;
+    }
+
+    Ok(())
+}

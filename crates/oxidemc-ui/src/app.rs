@@ -1,0 +1,2064 @@
+use crate::theme::{Palette, iced_theme, page_bg};
+use crate::views;
+use chrono::Utc;
+use iced::widget::{column, container, row, text, text_editor};
+use iced::{Element, Length, Subscription, Task, Theme};
+use oxidemc_boost::{
+    BoostPreset, HardwareProfile, OxideStackReport, apply_plan_to_launch_spec, build_runtime_plan,
+    install_oxide_fps_stack,
+};
+use oxidemc_core::auth::{
+    Account, AccountStore, DeviceCodeResponse, DevicePollStatus, poll_microsoft_device_flow,
+    refresh_microsoft_account, start_microsoft_device_flow,
+};
+use oxidemc_core::config::{LauncherConfig, ThemeMode};
+use oxidemc_core::download::DownloadProgress;
+use oxidemc_core::instance::{ContentKind, InstalledFile, Instance, InstanceManager, ModLoader};
+use oxidemc_core::java::{
+    JavaRuntime, RuntimeHealthReport, audit_runtime_dependencies, discover_java_runtimes,
+    install_adoptium_jre,
+};
+use oxidemc_core::loaders::fetch_loader_versions;
+use oxidemc_core::minecraft::{
+    GameLogEntry, VersionManifest, fetch_version_manifest, prepare_launch, spawn_minecraft,
+};
+use oxidemc_core::modrinth::{
+    InstallReport, ModrinthHit, ProjectType, SearchQuery, SortOrder, UpdateReport,
+    install_mrpack_from_project, install_project_with_deps, search_projects, update_all_content,
+};
+use oxidemc_core::{LauncherContext, build_http_client};
+use oxidemc_script::{
+    AutomationScript, ScriptExecutionResult, ScriptHook, ScriptStore, VisualAction,
+    builtin_templates, compile_visual_actions_to_rhai, run_hook, run_script,
+};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavTab {
+    Instances,
+    Modrinth,
+    Automation,
+    Accounts,
+    Console,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFilter {
+    All,
+    System,
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualActionKind {
+    BackupWorlds,
+    UpdateAllMods,
+    InstallModrinthMod,
+    ToggleMod,
+    SetRam,
+    SetJvmArgs,
+    WriteOption,
+    SyncDirectory,
+    LogMessage,
+}
+
+impl VisualActionKind {
+    pub const ALL: &'static [VisualActionKind] = &[
+        VisualActionKind::BackupWorlds,
+        VisualActionKind::UpdateAllMods,
+        VisualActionKind::InstallModrinthMod,
+        VisualActionKind::ToggleMod,
+        VisualActionKind::SetRam,
+        VisualActionKind::SetJvmArgs,
+        VisualActionKind::WriteOption,
+        VisualActionKind::SyncDirectory,
+        VisualActionKind::LogMessage,
+    ];
+}
+
+impl std::fmt::Display for VisualActionKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = match self {
+            Self::BackupWorlds => "Sao lưu Thế giới (ZIP)",
+            Self::UpdateAllMods => "Cập nhật tất cả Mod Modrinth",
+            Self::InstallModrinthMod => "Cài Mod từ Modrinth (slug)",
+            Self::ToggleMod => "Bật / Tắt Mod (.jar)",
+            Self::SetRam => "Đặt RAM cho Instance",
+            Self::SetJvmArgs => "Đặt JVM Args",
+            Self::WriteOption => "Ghi cấu hình options.txt / properties",
+            Self::SyncDirectory => "Đồng bộ thư mục cục bộ",
+            Self::LogMessage => "Ghi thông báo Log",
+        };
+        f.write_str(label)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum StatusKind {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct StatusBanner {
+    pub kind: StatusKind,
+    pub text: String,
+}
+
+pub type GameExitEvent = (String, Option<i32>, u64);
+
+pub struct RunningHandle {
+    pub instance_id: String,
+    pub instance_name: String,
+    pub started_at: Instant,
+    pub kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    // Navigation & global UI
+    SelectTab(NavTab),
+    DismissBanner,
+    PollTick,
+
+    // Manifest & versions
+    ManifestLoaded(Result<VersionManifest, String>),
+    LoaderVersionsLoaded(Result<Vec<String>, String>),
+
+    // Instances
+    SelectInstance(String),
+    ToggleCreateForm,
+    NewInstNameChanged(String),
+    NewInstVersionSelected(String),
+    NewInstLoaderSelected(ModLoader),
+    NewInstLoaderVerSelected(String),
+    ToggleShowSnapshots(bool),
+    CreateInstanceSubmit,
+    DeleteInstance(String),
+    OpenInstanceFolder(String),
+    SelectContentTab(ContentKind),
+    ToggleContentFile(String),
+    RemoveContentFile(String),
+    InstanceRamMinChanged(u32),
+    InstanceRamMaxChanged(u32),
+    InstanceJvmArgsChanged(String),
+    SaveInstanceSettings,
+    BackupInstanceWorlds(String),
+    BackupFinished(Result<String, String>),
+    UpdateInstanceMods(String),
+    ModsUpdated(Result<(Instance, UpdateReport), String>),
+    ToggleInstanceOxideBoost(bool),
+    ApplyOxideBoostStack(String),
+    OxideBoostStackFinished(Result<(Instance, OxideStackReport), String>),
+    JumpToModrinthForInstance,
+
+    // Launch & Process lifecycle
+    LaunchInstance(String),
+    StopRunningGame,
+    GameLaunchReady(Result<(String, String), String>),
+    GameExited {
+        instance_id: String,
+        code: Option<i32>,
+        elapsed_secs: u64,
+    },
+
+    // Modrinth browser
+    ModrinthTypeChanged(ProjectType),
+    ModrinthQueryChanged(String),
+    ModrinthSortChanged(SortOrder),
+    ModrinthFilterByInstanceToggled(bool),
+    ModrinthSearchSubmit,
+    ModrinthSearchResult(Result<(Vec<ModrinthHit>, u32), String>),
+    ModrinthInstallHit(ModrinthHit),
+    ModrinthInstallFinished {
+        project_id: String,
+        result: Result<(Instance, InstallReport), String>,
+    },
+    ModrinthModpackFinished {
+        project_id: String,
+        result: Result<Instance, String>,
+    },
+
+    // Automation & Rhai scripts
+    SelectScript(String),
+    NewScript,
+    ImportTemplate(usize),
+    ToggleScriptEnabled(String, bool),
+    ScriptNameChanged(String),
+    ScriptDescChanged(String),
+    ScriptHookSelected(ScriptHook),
+    ScriptTargetSelected(String),
+    ScriptCodeAction(text_editor::Action),
+    SaveCurrentScript,
+    DeleteCurrentScript,
+    RunCurrentScript,
+    ScriptExecuted(ScriptExecutionResult),
+    ToggleVisualBuilder,
+    VisualActionKindSelected(VisualActionKind),
+    VisualArg1Changed(String),
+    VisualArg2Changed(String),
+    VisualArg3Changed(String),
+    AddVisualAction,
+    RemoveVisualAction(usize),
+    CompileVisualToCode,
+
+    // Accounts
+    OfflineUsernameChanged(String),
+    AddOfflineAccount,
+    StartMicrosoftAuth,
+    MicrosoftDeviceCodeReady(Result<DeviceCodeResponse, String>),
+    MicrosoftPollTick,
+    MicrosoftPollResult(Result<DevicePollStatus, String>),
+    CancelMicrosoftAuth,
+    OpenUrl(String),
+    SelectAccount(String),
+    RemoveAccount(String),
+    RefreshMicrosoftAccount(String),
+    AccountRefreshed(Result<Account, String>),
+
+    // Console
+    ConsoleFilterChanged(LogFilter),
+    ConsoleSearchChanged(String),
+    ClearConsole,
+
+    // Settings & Java
+    ToggleThemeMode,
+    DefaultMinRamChanged(u32),
+    DefaultMaxRamChanged(u32),
+    DefaultJvmArgsChanged(String),
+    DownloadConcurrencyChanged(usize),
+    AutoDownloadJavaToggled(bool),
+    RunHooksToggled(bool),
+    MsClientIdChanged(String),
+    SaveGlobalSettings,
+    RefreshJavaRuntimes,
+    DownloadJavaRuntime(u32),
+    JavaDownloadFinished(Result<JavaRuntime, String>),
+    OpenDataDir,
+}
+
+pub struct OxideApp {
+    pub ctx: LauncherContext,
+    pub config: LauncherConfig,
+    pub accounts: AccountStore,
+    pub instances: Vec<Instance>,
+    pub selected_instance_id: Option<String>,
+    pub active_tab: NavTab,
+    pub banner: Option<StatusBanner>,
+
+    // Shared async event bridges (progress & real-time game logs)
+    pub log_tx: mpsc::UnboundedSender<GameLogEntry>,
+    pub log_rx: Arc<Mutex<mpsc::UnboundedReceiver<GameLogEntry>>>,
+    pub progress_tx: mpsc::UnboundedSender<DownloadProgress>,
+    pub progress_rx: Arc<Mutex<mpsc::UnboundedReceiver<DownloadProgress>>>,
+    pub game_exit_tx: mpsc::UnboundedSender<GameExitEvent>,
+    pub game_exit_rx: Arc<Mutex<mpsc::UnboundedReceiver<GameExitEvent>>>,
+
+    // Live activity
+    pub active_progress: Option<DownloadProgress>,
+    pub busy_launch: bool,
+    pub running_game: Option<RunningHandle>,
+    pub logs: Vec<GameLogEntry>,
+    pub console_filter: LogFilter,
+    pub console_search: String,
+
+    // Versions & Instance creation
+    pub manifest: Option<VersionManifest>,
+    pub show_snapshots: bool,
+    pub show_create_form: bool,
+    pub new_inst_name: String,
+    pub new_inst_mc_version: String,
+    pub new_inst_loader: ModLoader,
+    pub available_loader_versions: Vec<String>,
+    pub new_inst_loader_version: Option<String>,
+
+    // Instance detail view
+    pub content_tab: ContentKind,
+    pub installed_files: Vec<InstalledFile>,
+    pub edit_inst_min_ram: u32,
+    pub edit_inst_max_ram: u32,
+    pub edit_inst_jvm_args: String,
+
+    // Modrinth browser
+    pub modrinth_type: ProjectType,
+    pub modrinth_query: String,
+    pub modrinth_sort: SortOrder,
+    pub modrinth_filter_instance: bool,
+    pub modrinth_loading: bool,
+    pub modrinth_hits: Vec<ModrinthHit>,
+    pub modrinth_total: u32,
+    pub installing_projects: HashSet<String>,
+
+    // Automation Studio (Rhai + Visual Rules)
+    pub script_store: ScriptStore,
+    pub selected_script_id: Option<String>,
+    pub script_editor_content: text_editor::Content,
+    pub script_running: bool,
+    pub last_script_result: Option<ScriptExecutionResult>,
+    pub show_visual_builder: bool,
+    pub visual_kind: VisualActionKind,
+    pub visual_arg1: String,
+    pub visual_arg2: String,
+    pub visual_arg3: String,
+    pub templates: Vec<AutomationScript>,
+
+    // Accounts & Microsoft Device Flow
+    pub offline_username_input: String,
+    pub ms_device_flow: Option<DeviceCodeResponse>,
+    pub ms_auth_busy: bool,
+
+    // Settings, Hardware & Java
+    pub hardware: HardwareProfile,
+    pub java_runtimes: Vec<JavaRuntime>,
+    pub java_health: Vec<RuntimeHealthReport>,
+    pub downloading_java: Option<u32>,
+    pub boosting_fps: bool,
+}
+
+impl OxideApp {
+    pub fn boot() -> (Self, Task<Message>) {
+        let ctx = LauncherContext::new_default().unwrap_or_else(|_| {
+            let paths =
+                oxidemc_core::paths::LauncherPaths::new(std::path::PathBuf::from("./oxidemc-data"));
+            let _ = paths.ensure_all();
+            LauncherContext {
+                paths,
+                http: build_http_client().expect("HTTP client"),
+            }
+        });
+
+        let config = LauncherConfig::load(&ctx.paths.config_file()).unwrap_or_default();
+        let accounts = AccountStore::load(&ctx.paths.accounts_file()).unwrap_or_default();
+        let instances = InstanceManager::new(&ctx.paths).list().unwrap_or_default();
+        let script_store = ScriptStore::load(&ctx.paths).unwrap_or_default();
+        let hardware = HardwareProfile::detect();
+        let java_runtimes = discover_java_runtimes(&ctx.paths.runtimes_dir());
+        let java_health = java_runtimes
+            .iter()
+            .map(|r| audit_runtime_dependencies(&r.path))
+            .collect();
+
+        let selected_instance_id = config
+            .last_selected_instance
+            .clone()
+            .filter(|id| instances.iter().any(|i| &i.id == id))
+            .or_else(|| instances.first().map(|i| i.id.clone()));
+
+        let selected_script_id = script_store.scripts.first().map(|s| s.id.clone());
+        let initial_code = script_store
+            .scripts
+            .first()
+            .map(|s| s.code.clone())
+            .unwrap_or_else(|| {
+                "// Viết mã Rhai tại đây\nmc.log(\"Xin chào từ OxideMC!\");\n".to_string()
+            });
+        let script_editor_content = text_editor::Content::with_text(&initial_code);
+
+        let (log_tx, log_rx) = mpsc::unbounded_channel();
+        let (progress_tx, progress_rx) = mpsc::unbounded_channel();
+        let (game_exit_tx, game_exit_rx) = mpsc::unbounded_channel();
+
+        let _ = log_tx.send(GameLogEntry::system(format!(
+            "OxideMC Launcher v{} đã sẵn sàng (100% Pure Rust • iced + Rhai). Thư mục dữ liệu: {}",
+            oxidemc_core::APP_VERSION,
+            ctx.paths.root.display()
+        )));
+
+        let mut app = Self {
+            ctx,
+            config,
+            accounts,
+            instances,
+            selected_instance_id,
+            active_tab: NavTab::Instances,
+            banner: None,
+
+            log_tx,
+            log_rx: Arc::new(Mutex::new(log_rx)),
+            progress_tx,
+            progress_rx: Arc::new(Mutex::new(progress_rx)),
+            game_exit_tx,
+            game_exit_rx: Arc::new(Mutex::new(game_exit_rx)),
+
+            active_progress: None,
+            busy_launch: false,
+            running_game: None,
+            logs: Vec::new(),
+            console_filter: LogFilter::All,
+            console_search: String::new(),
+
+            manifest: None,
+            show_snapshots: false,
+            show_create_form: false,
+            new_inst_name: String::new(),
+            new_inst_mc_version: "26.3".to_string(),
+            new_inst_loader: ModLoader::Oxide,
+            available_loader_versions: Vec::new(),
+            new_inst_loader_version: None,
+
+            content_tab: ContentKind::Mod,
+            installed_files: Vec::new(),
+            edit_inst_min_ram: 1024,
+            edit_inst_max_ram: 4096,
+            edit_inst_jvm_args: String::new(),
+
+            modrinth_type: ProjectType::Mod,
+            modrinth_query: String::new(),
+            modrinth_sort: SortOrder::Downloads,
+            modrinth_filter_instance: true,
+            modrinth_loading: false,
+            modrinth_hits: Vec::new(),
+            modrinth_total: 0,
+            installing_projects: HashSet::new(),
+
+            script_store,
+            selected_script_id,
+            script_editor_content,
+            script_running: false,
+            last_script_result: None,
+            show_visual_builder: false,
+            visual_kind: VisualActionKind::BackupWorlds,
+            visual_arg1: String::new(),
+            visual_arg2: String::new(),
+            visual_arg3: String::new(),
+            templates: builtin_templates(),
+
+            offline_username_input: String::new(),
+            ms_device_flow: None,
+            ms_auth_busy: false,
+
+            hardware,
+            java_runtimes,
+            java_health,
+            downloading_java: None,
+            boosting_fps: false,
+        };
+
+        app.sync_selected_instance_fields();
+
+        // Background boot tasks: load Mojang manifest + initial popular Modrinth mods
+        let http1 = app.ctx.http.clone();
+        let paths1 = app.ctx.paths.clone();
+        let manifest_task = Task::perform(
+            async move {
+                fetch_version_manifest(&http1, &paths1, false)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            Message::ManifestLoaded,
+        );
+
+        let http2 = app.ctx.http.clone();
+        let initial_q = app.current_search_query();
+        let modrinth_task = Task::perform(
+            async move {
+                search_projects(&http2, &initial_q)
+                    .await
+                    .map(|r| (r.hits, r.total_hits))
+                    .map_err(|e| e.to_string())
+            },
+            Message::ModrinthSearchResult,
+        );
+
+        (app, Task::batch([manifest_task, modrinth_task]))
+    }
+
+    pub fn title(&self) -> String {
+        if let Some(running) = &self.running_game {
+            format!("OxideMC Launcher — Đang chơi {}", running.instance_name)
+        } else {
+            "OxideMC Launcher — 100% Pure Rust".to_string()
+        }
+    }
+
+    pub fn theme(&self) -> Theme {
+        iced_theme(self.config.theme)
+    }
+
+    pub fn palette(&self) -> Palette {
+        Palette::for_mode(self.config.theme)
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let ui_tick = iced::time::every(Duration::from_millis(200)).map(|_| Message::PollTick);
+        if self.ms_device_flow.is_some() {
+            let interval = self
+                .ms_device_flow
+                .as_ref()
+                .map(|d| d.interval.max(4))
+                .unwrap_or(5);
+            let ms_poll = iced::time::every(Duration::from_secs(interval))
+                .map(|_| Message::MicrosoftPollTick);
+            Subscription::batch([ui_tick, ms_poll])
+        } else {
+            ui_tick
+        }
+    }
+
+    pub fn selected_instance(&self) -> Option<&Instance> {
+        let id = self.selected_instance_id.as_deref()?;
+        self.instances.iter().find(|i| i.id == id)
+    }
+
+    pub fn selected_script(&self) -> Option<&AutomationScript> {
+        let id = self.selected_script_id.as_deref()?;
+        self.script_store.scripts.iter().find(|s| s.id == id)
+    }
+
+    fn selected_script_mut(&mut self) -> Option<&mut AutomationScript> {
+        let id = self.selected_script_id.clone()?;
+        self.script_store.scripts.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn push_log(&mut self, entry: GameLogEntry) {
+        self.logs.push(entry);
+        if self.logs.len() > 2500 {
+            let excess = self.logs.len() - 2000;
+            self.logs.drain(0..excess);
+        }
+    }
+
+    fn set_banner(&mut self, kind: StatusKind, text: impl Into<String>) {
+        let s = text.into();
+        self.push_log(GameLogEntry::system(s.clone()));
+        self.banner = Some(StatusBanner { kind, text: s });
+    }
+
+    fn reload_instances(&mut self) {
+        if let Ok(list) = InstanceManager::new(&self.ctx.paths).list() {
+            self.instances = list;
+        }
+        if let Some(sel) = &self.selected_instance_id {
+            if !self.instances.iter().any(|i| &i.id == sel) {
+                self.selected_instance_id = self.instances.first().map(|i| i.id.clone());
+            }
+        } else {
+            self.selected_instance_id = self.instances.first().map(|i| i.id.clone());
+        }
+        self.sync_selected_instance_fields();
+    }
+
+    fn sync_selected_instance_fields(&mut self) {
+        if let Some(inst) = self.selected_instance().cloned() {
+            self.edit_inst_min_ram = inst.min_ram_mb.unwrap_or(self.config.default_min_ram_mb);
+            self.edit_inst_max_ram = inst.max_ram_mb.unwrap_or(self.config.default_max_ram_mb);
+            self.edit_inst_jvm_args = inst
+                .jvm_args
+                .clone()
+                .unwrap_or_else(|| self.config.default_jvm_args.clone());
+            self.installed_files = InstanceManager::new(&self.ctx.paths)
+                .list_content(&inst, self.content_tab)
+                .unwrap_or_default();
+        } else {
+            self.installed_files.clear();
+        }
+    }
+
+    fn current_search_query(&self) -> SearchQuery {
+        let (mc_ver, loader) = if self.modrinth_filter_instance {
+            if let Some(inst) = self.selected_instance() {
+                (Some(inst.mc_version.clone()), Some(inst.loader))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+        SearchQuery {
+            query: self.modrinth_query.clone(),
+            project_type: self.modrinth_type,
+            mc_version: mc_ver,
+            loader,
+            sort: self.modrinth_sort,
+            limit: 24,
+            offset: 0,
+        }
+    }
+
+    fn trigger_modrinth_search(&mut self) -> Task<Message> {
+        self.modrinth_loading = true;
+        let http = self.ctx.http.clone();
+        let q = self.current_search_query();
+        Task::perform(
+            async move {
+                search_projects(&http, &q)
+                    .await
+                    .map(|r| (r.hits, r.total_hits))
+                    .map_err(|e| e.to_string())
+            },
+            Message::ModrinthSearchResult,
+        )
+    }
+
+    fn trigger_loader_versions_fetch(&mut self) -> Task<Message> {
+        if self.new_inst_loader == ModLoader::Vanilla {
+            self.available_loader_versions.clear();
+            self.new_inst_loader_version = None;
+            return Task::none();
+        }
+        let http = self.ctx.http.clone();
+        let loader = self.new_inst_loader;
+        let mc_ver = self.new_inst_mc_version.clone();
+        Task::perform(
+            async move {
+                fetch_loader_versions(&http, loader, &mc_ver)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            Message::LoaderVersionsLoaded,
+        )
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::SelectTab(tab) => {
+                self.active_tab = tab;
+                if tab == NavTab::Modrinth
+                    && self.modrinth_hits.is_empty()
+                    && !self.modrinth_loading
+                {
+                    return self.trigger_modrinth_search();
+                }
+                Task::none()
+            }
+            Message::DismissBanner => {
+                self.banner = None;
+                Task::none()
+            }
+            Message::PollTick => {
+                // Drain realtime logs
+                let drained = {
+                    let mut buf = Vec::new();
+                    if let Ok(mut rx) = self.log_rx.lock() {
+                        while let Ok(entry) = rx.try_recv() {
+                            buf.push(entry);
+                        }
+                    }
+                    buf
+                };
+                for e in drained {
+                    self.push_log(e);
+                }
+                // Drain download progress
+                if let Ok(mut rx) = self.progress_rx.lock() {
+                    let mut latest = None;
+                    while let Ok(p) = rx.try_recv() {
+                        latest = Some(p);
+                    }
+                    if let Some(p) = latest {
+                        self.active_progress = Some(p);
+                    }
+                }
+                // Check game exit signal
+                let exited = self
+                    .game_exit_rx
+                    .lock()
+                    .ok()
+                    .and_then(|mut rx| rx.try_recv().ok());
+                if let Some((instance_id, code, elapsed_secs)) = exited {
+                    return self.update(Message::GameExited {
+                        instance_id,
+                        code,
+                        elapsed_secs,
+                    });
+                }
+                Task::none()
+            }
+
+            // Manifest & Loaders
+            Message::ManifestLoaded(res) => {
+                match res {
+                    Ok(m) => {
+                        if self.new_inst_mc_version.is_empty() || self.manifest.is_none() {
+                            self.new_inst_mc_version = m.latest.release.clone();
+                        }
+                        self.manifest = Some(m);
+                        return self.trigger_loader_versions_fetch();
+                    }
+                    Err(e) => {
+                        self.push_log(GameLogEntry::classify(
+                            "Mojang",
+                            format!("Không tải được danh sách phiên bản Minecraft: {e}"),
+                            true,
+                        ));
+                    }
+                }
+                Task::none()
+            }
+            Message::LoaderVersionsLoaded(res) => {
+                match res {
+                    Ok(versions) => {
+                        self.new_inst_loader_version = versions.first().cloned();
+                        self.available_loader_versions = versions;
+                    }
+                    Err(e) => {
+                        self.available_loader_versions.clear();
+                        self.new_inst_loader_version = None;
+                        self.push_log(GameLogEntry::classify("Loader", e, true));
+                    }
+                }
+                Task::none()
+            }
+
+            // Instances
+            Message::SelectInstance(id) => {
+                self.selected_instance_id = Some(id.clone());
+                self.config.last_selected_instance = Some(id);
+                let _ = self.config.save(&self.ctx.paths.config_file());
+                self.sync_selected_instance_fields();
+                Task::none()
+            }
+            Message::ToggleCreateForm => {
+                self.show_create_form = !self.show_create_form;
+                if self.show_create_form && self.available_loader_versions.is_empty() {
+                    return self.trigger_loader_versions_fetch();
+                }
+                Task::none()
+            }
+            Message::NewInstNameChanged(v) => {
+                self.new_inst_name = v;
+                Task::none()
+            }
+            Message::NewInstVersionSelected(v) => {
+                self.new_inst_mc_version = v;
+                self.trigger_loader_versions_fetch()
+            }
+            Message::NewInstLoaderSelected(loader) => {
+                self.new_inst_loader = loader;
+                self.trigger_loader_versions_fetch()
+            }
+            Message::NewInstLoaderVerSelected(v) => {
+                self.new_inst_loader_version = Some(v);
+                Task::none()
+            }
+            Message::ToggleShowSnapshots(v) => {
+                self.show_snapshots = v;
+                Task::none()
+            }
+            Message::CreateInstanceSubmit => {
+                let name = if self.new_inst_name.trim().is_empty() {
+                    format!(
+                        "{} {}",
+                        self.new_inst_loader.display_name(),
+                        self.new_inst_mc_version
+                    )
+                } else {
+                    self.new_inst_name.trim().to_string()
+                };
+                let inst = Instance::new(
+                    name,
+                    self.new_inst_mc_version.clone(),
+                    self.new_inst_loader,
+                    self.new_inst_loader_version.clone(),
+                );
+                let mgr = InstanceManager::new(&self.ctx.paths);
+                match mgr.create(&inst) {
+                    Ok(()) => {
+                        self.new_inst_name.clear();
+                        self.show_create_form = false;
+                        self.selected_instance_id = Some(inst.id.clone());
+                        self.reload_instances();
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!(
+                                "Đã tạo instance '{}' (MC {} • {})",
+                                inst.name, inst.mc_version, inst.loader
+                            ),
+                        );
+                        if self.config.run_automation_hooks {
+                            let paths = self.ctx.paths.clone();
+                            let http = self.ctx.http.clone();
+                            let scripts = self.script_store.scripts.clone();
+                            let log_tx = self.log_tx.clone();
+                            tokio::spawn(async move {
+                                let results = run_hook(
+                                    paths,
+                                    http,
+                                    &scripts,
+                                    ScriptHook::OnInstanceCreate,
+                                    &inst,
+                                )
+                                .await;
+                                for r in results {
+                                    let _ = log_tx.send(GameLogEntry::system(format!(
+                                        "[Hook OnInstanceCreate] {}: {}",
+                                        r.script_name,
+                                        if r.success { "OK" } else { "ERROR" }
+                                    )));
+                                }
+                            });
+                        }
+                    }
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Tạo instance lỗi: {e}")),
+                }
+                Task::none()
+            }
+            Message::DeleteInstance(id) => {
+                if self
+                    .running_game
+                    .as_ref()
+                    .map(|r| r.instance_id == id)
+                    .unwrap_or(false)
+                {
+                    self.set_banner(
+                        StatusKind::Error,
+                        "Không thể xóa instance đang chạy. Hãy dừng game trước.",
+                    );
+                    return Task::none();
+                }
+                match InstanceManager::new(&self.ctx.paths).delete(&id) {
+                    Ok(()) => {
+                        self.reload_instances();
+                        self.set_banner(StatusKind::Info, "Đã xóa instance.");
+                    }
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Xóa lỗi: {e}")),
+                }
+                Task::none()
+            }
+            Message::OpenInstanceFolder(id) => {
+                let dir = self.ctx.paths.instance_dir(&id);
+                let _ = open::that(dir);
+                Task::none()
+            }
+            Message::SelectContentTab(kind) => {
+                self.content_tab = kind;
+                self.sync_selected_instance_fields();
+                Task::none()
+            }
+            Message::ToggleContentFile(filename) => {
+                if let Some(inst) = self.selected_instance().cloned() {
+                    match InstanceManager::new(&self.ctx.paths).toggle_content(
+                        &inst,
+                        self.content_tab,
+                        &filename,
+                    ) {
+                        Ok(new_name) => {
+                            self.sync_selected_instance_fields();
+                            self.set_banner(
+                                StatusKind::Info,
+                                format!("Đã đổi trạng thái -> {new_name}"),
+                            );
+                        }
+                        Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
+                    }
+                }
+                Task::none()
+            }
+            Message::RemoveContentFile(filename) => {
+                if let Some(mut inst) = self.selected_instance().cloned() {
+                    match InstanceManager::new(&self.ctx.paths).remove_content(
+                        &mut inst,
+                        self.content_tab,
+                        &filename,
+                    ) {
+                        Ok(()) => {
+                            self.reload_instances();
+                            self.set_banner(StatusKind::Info, format!("Đã gỡ {filename}"));
+                        }
+                        Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
+                    }
+                }
+                Task::none()
+            }
+            Message::InstanceRamMinChanged(v) => {
+                self.edit_inst_min_ram = v;
+                if self.edit_inst_max_ram < v {
+                    self.edit_inst_max_ram = v;
+                }
+                Task::none()
+            }
+            Message::InstanceRamMaxChanged(v) => {
+                self.edit_inst_max_ram = v.max(self.edit_inst_min_ram);
+                Task::none()
+            }
+            Message::InstanceJvmArgsChanged(v) => {
+                self.edit_inst_jvm_args = v;
+                Task::none()
+            }
+            Message::SaveInstanceSettings => {
+                if let Some(mut inst) = self.selected_instance().cloned() {
+                    inst.min_ram_mb = Some(self.edit_inst_min_ram);
+                    inst.max_ram_mb = Some(self.edit_inst_max_ram);
+                    inst.jvm_args = Some(self.edit_inst_jvm_args.clone());
+                    match InstanceManager::new(&self.ctx.paths).save(&inst) {
+                        Ok(()) => {
+                            self.reload_instances();
+                            self.set_banner(
+                                StatusKind::Success,
+                                format!("Đã lưu cấu hình RAM/JVM cho '{}'", inst.name),
+                            );
+                        }
+                        Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
+                    }
+                }
+                Task::none()
+            }
+            Message::BackupInstanceWorlds(id) => {
+                let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
+                    return Task::none();
+                };
+                let paths = self.ctx.paths.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            InstanceManager::new(&paths)
+                                .backup_worlds(&inst, None)
+                                .map(|p| p.display().to_string())
+                                .map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Message::BackupFinished,
+                )
+            }
+            Message::BackupFinished(res) => {
+                match res {
+                    Ok(path) => self.set_banner(
+                        StatusKind::Success,
+                        format!("Đã sao lưu thế giới thành công: {path}"),
+                    ),
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Sao lưu thất bại: {e}")),
+                }
+                Task::none()
+            }
+            Message::UpdateInstanceMods(id) => {
+                let Some(mut inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
+                    return Task::none();
+                };
+                let http = self.ctx.http.clone();
+                let paths = self.ctx.paths.clone();
+                let progress_tx = self.progress_tx.clone();
+                self.set_banner(
+                    StatusKind::Info,
+                    format!("Đang kiểm tra cập nhật mod cho '{}'...", inst.name),
+                );
+                Task::perform(
+                    async move {
+                        update_all_content(&http, &paths, &mut inst, Some(progress_tx))
+                            .await
+                            .map(|rep| (inst, rep))
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ModsUpdated,
+                )
+            }
+            Message::ModsUpdated(res) => {
+                self.active_progress = None;
+                match res {
+                    Ok((_inst, rep)) => {
+                        self.reload_instances();
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!(
+                                "Cập nhật xong: {} mod mới, {} đã mới nhất, {} lỗi.",
+                                rep.updated.len(),
+                                rep.up_to_date,
+                                rep.failed.len()
+                            ),
+                        );
+                    }
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Cập nhật mod lỗi: {e}")),
+                }
+                Task::none()
+            }
+            Message::ToggleInstanceOxideBoost(enabled) => {
+                if let Some(mut inst) = self.selected_instance().cloned() {
+                    inst.oxide_boost = enabled;
+                    let _ = InstanceManager::new(&self.ctx.paths).save(&inst);
+                    self.reload_instances();
+                }
+                Task::none()
+            }
+            Message::ApplyOxideBoostStack(id) => {
+                if self.boosting_fps {
+                    return Task::none();
+                }
+                let Some(mut inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
+                    return Task::none();
+                };
+                self.boosting_fps = true;
+                self.set_banner(
+                    StatusKind::Info,
+                    format!(
+                        "OxideBoost đang cài bộ Ultra-FPS (Sodium/Lithium/ImmediatelyFast/FerriteCore/EntityCulling/ModernFix) & tối ưu config cho '{}'...",
+                        inst.name
+                    ),
+                );
+                let http = self.ctx.http.clone();
+                let paths = self.ctx.paths.clone();
+                let hw = self.hardware.clone();
+                let progress_tx = self.progress_tx.clone();
+                Task::perform(
+                    async move {
+                        install_oxide_fps_stack(&http, &paths, &mut inst, &hw, Some(progress_tx))
+                            .await
+                            .map(|rep| (inst, rep))
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::OxideBoostStackFinished,
+                )
+            }
+            Message::OxideBoostStackFinished(res) => {
+                self.boosting_fps = false;
+                self.active_progress = None;
+                match res {
+                    Ok((inst, rep)) => {
+                        self.reload_instances();
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!(
+                                "OxideBoost hoàn tất cho '{}': đã cài {} mod, ghi {} config phần cứng ({} mod chưa có bản MC {}).",
+                                inst.name,
+                                rep.installed.len(),
+                                rep.configs_written.len(),
+                                rep.skipped_incompatible.len(),
+                                inst.mc_version
+                            ),
+                        );
+                    }
+                    Err(e) => self.set_banner(StatusKind::Error, format!("OxideBoost lỗi: {e}")),
+                }
+                Task::none()
+            }
+            Message::JumpToModrinthForInstance => {
+                self.modrinth_filter_instance = true;
+                self.active_tab = NavTab::Modrinth;
+                self.trigger_modrinth_search()
+            }
+
+            // Launch Minecraft + Pre-Launch / Post-Exit Rhai Hooks
+            Message::LaunchInstance(id) => {
+                if self.busy_launch || self.running_game.is_some() {
+                    self.set_banner(
+                        StatusKind::Error,
+                        "Đang có tiến trình game hoặc chuẩn bị khởi chạy.",
+                    );
+                    return Task::none();
+                }
+                let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
+                    return Task::none();
+                };
+                let Some(account) = self.accounts.active_account().cloned() else {
+                    self.active_tab = NavTab::Accounts;
+                    self.set_banner(
+                        StatusKind::Error,
+                        "Chưa có tài khoản nào! Hãy thêm tài khoản Offline hoặc đăng nhập Microsoft trước.",
+                    );
+                    return Task::none();
+                };
+
+                self.busy_launch = true;
+                self.set_banner(
+                    StatusKind::Info,
+                    format!(
+                        "Đang chuẩn bị khởi chạy '{}' (MC {} • {})...",
+                        inst.name, inst.mc_version, inst.loader
+                    ),
+                );
+
+                let http = self.ctx.http.clone();
+                let paths = self.ctx.paths.clone();
+                let config = self.config.clone();
+                let scripts = self.script_store.scripts.clone();
+                let progress_tx = self.progress_tx.clone();
+                let log_tx = self.log_tx.clone();
+                let exit_tx = self.game_exit_tx.clone();
+                let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
+
+                self.running_game = Some(RunningHandle {
+                    instance_id: inst.id.clone(),
+                    instance_name: inst.name.clone(),
+                    started_at: Instant::now(),
+                    kill_tx: Some(kill_tx),
+                });
+
+                Task::perform(
+                    async move {
+                        // 1. Refresh Microsoft account if expired
+                        let active_acc = if account.is_microsoft() && account.is_expired() {
+                            let _ = log_tx.send(GameLogEntry::system(
+                                "Token Microsoft sắp hết hạn, đang làm mới...",
+                            ));
+                            refresh_microsoft_account(&http, &config.microsoft_client_id, &account)
+                                .await
+                                .map_err(|e| e.to_string())?
+                        } else {
+                            account
+                        };
+
+                        // 2. Execute Pre-Launch Rhai Automation Hooks
+                        if config.run_automation_hooks {
+                            let results = run_hook(
+                                paths.clone(),
+                                http.clone(),
+                                &scripts,
+                                ScriptHook::PreLaunch,
+                                &inst,
+                            )
+                            .await;
+                            for r in results {
+                                for line in &r.logs {
+                                    let _ = log_tx.send(GameLogEntry::system(format!(
+                                        "[Pre-Launch: {}] {line}",
+                                        r.script_name
+                                    )));
+                                }
+                                if let Some(err) = r.error {
+                                    let _ = log_tx.send(GameLogEntry::classify(
+                                        "Automation",
+                                        format!("Hook '{}' lỗi: {err}", r.script_name),
+                                        true,
+                                    ));
+                                }
+                            }
+                        }
+
+                        // Reload instance in case Pre-Launch script updated RAM/JVM/mods
+                        let fresh_inst = InstanceManager::new(&paths).get(&inst.id).unwrap_or(inst);
+
+                        // 3. Prepare files, libraries, assets, Java & LaunchSpec
+                        let mut spec = prepare_launch(
+                            &http,
+                            &paths,
+                            &config,
+                            &fresh_inst,
+                            &active_acc,
+                            Some(progress_tx),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+
+                        // 3b. Apply OxideBoost Hardware-Aware FPS Runtime (Java 25 Compact Headers, AOT Cache, ZGC, GPU Threading)
+                        if fresh_inst.oxide_boost || fresh_inst.loader == ModLoader::Oxide {
+                            let hw = HardwareProfile::detect();
+                            let max_ram =
+                                fresh_inst.max_ram_mb.unwrap_or(config.default_max_ram_mb);
+                            let plan = build_runtime_plan(
+                                &hw,
+                                spec.java_major,
+                                max_ram,
+                                &spec.working_dir,
+                                BoostPreset::UltraFps,
+                            );
+                            apply_plan_to_launch_spec(&mut spec, &plan);
+                            for note in &plan.summary_notes {
+                                let _ = log_tx
+                                    .send(GameLogEntry::system(format!("[OxideBoost] {note}")));
+                            }
+                        }
+
+                        let _ = log_tx.send(GameLogEntry::system(format!(
+                            "Khởi chạy Java {}: {} | MainClass: {}",
+                            spec.java_major,
+                            spec.java_bin.display(),
+                            spec.main_class
+                        )));
+
+                        // 4. Spawn Minecraft process
+                        let mut child =
+                            spawn_minecraft(&spec, fresh_inst.name.clone(), log_tx.clone())
+                                .await
+                                .map_err(|e| e.to_string())?;
+
+                        let inst_id = fresh_inst.id.clone();
+                        let inst_name = fresh_inst.name.clone();
+                        let ret_id = inst_id.clone();
+                        let ret_name = inst_name.clone();
+                        let started = Instant::now();
+
+                        // Watch process exit or kill signal in background
+                        tokio::spawn(async move {
+                            let exit_code = tokio::select! {
+                                status = child.wait() => {
+                                    status.ok().and_then(|s| s.code())
+                                }
+                                _ = kill_rx => {
+                                    let _ = child.kill().await;
+                                    let _ = log_tx.send(GameLogEntry::system(format!(
+                                        "Đã dừng cưỡng bức tiến trình '{}'.",
+                                        inst_name
+                                    )));
+                                    None
+                                }
+                            };
+                            let elapsed = started.elapsed().as_secs();
+
+                            // Execute Post-Exit Rhai Hooks
+                            if config.run_automation_hooks {
+                                let results = run_hook(
+                                    paths,
+                                    http,
+                                    &scripts,
+                                    ScriptHook::PostExit,
+                                    &fresh_inst,
+                                )
+                                .await;
+                                for r in results {
+                                    for line in &r.logs {
+                                        let _ = log_tx.send(GameLogEntry::system(format!(
+                                            "[Post-Exit: {}] {line}",
+                                            r.script_name
+                                        )));
+                                    }
+                                }
+                            }
+
+                            let _ = exit_tx.send((inst_id, exit_code, elapsed));
+                        });
+
+                        Ok((ret_id, ret_name))
+                    },
+                    Message::GameLaunchReady,
+                )
+            }
+            Message::GameLaunchReady(res) => {
+                self.busy_launch = false;
+                self.active_progress = None;
+                match res {
+                    Ok((id, name)) => {
+                        if let Ok(mut inst) = InstanceManager::new(&self.ctx.paths).get(&id) {
+                            inst.last_played = Some(Utc::now());
+                            let _ = InstanceManager::new(&self.ctx.paths).save(&inst);
+                        }
+                        self.reload_instances();
+                        self.java_runtimes = discover_java_runtimes(&self.ctx.paths.runtimes_dir());
+                        self.java_health = self
+                            .java_runtimes
+                            .iter()
+                            .map(|r| audit_runtime_dependencies(&r.path))
+                            .collect();
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!(
+                                "Minecraft '{name}' đã khởi chạy! Xem log chi tiết ở tab Console."
+                            ),
+                        );
+                    }
+                    Err(err) => {
+                        self.running_game = None;
+                        self.set_banner(StatusKind::Error, format!("Khởi chạy thất bại: {err}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::StopRunningGame => {
+                if let Some(handle) = &mut self.running_game
+                    && let Some(tx) = handle.kill_tx.take()
+                {
+                    let _ = tx.send(());
+                }
+                Task::none()
+            }
+            Message::GameExited {
+                instance_id,
+                code,
+                elapsed_secs,
+            } => {
+                self.running_game = None;
+                if let Ok(mut inst) = InstanceManager::new(&self.ctx.paths).get(&instance_id) {
+                    inst.total_playtime_secs += elapsed_secs;
+                    let _ = InstanceManager::new(&self.ctx.paths).save(&inst);
+                }
+                self.reload_instances();
+                let code_str = code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "stopped".to_string());
+                self.set_banner(
+                    StatusKind::Info,
+                    format!(
+                        "Game đã thoát (mã: {code_str}, thời gian chơi: {} giây).",
+                        elapsed_secs
+                    ),
+                );
+                Task::none()
+            }
+
+            // Modrinth Browser
+            Message::ModrinthTypeChanged(t) => {
+                self.modrinth_type = t;
+                self.trigger_modrinth_search()
+            }
+            Message::ModrinthQueryChanged(q) => {
+                self.modrinth_query = q;
+                Task::none()
+            }
+            Message::ModrinthSortChanged(s) => {
+                self.modrinth_sort = s;
+                self.trigger_modrinth_search()
+            }
+            Message::ModrinthFilterByInstanceToggled(v) => {
+                self.modrinth_filter_instance = v;
+                self.trigger_modrinth_search()
+            }
+            Message::ModrinthSearchSubmit => self.trigger_modrinth_search(),
+            Message::ModrinthSearchResult(res) => {
+                self.modrinth_loading = false;
+                match res {
+                    Ok((hits, total)) => {
+                        self.modrinth_hits = hits;
+                        self.modrinth_total = total;
+                    }
+                    Err(e) => {
+                        self.set_banner(StatusKind::Error, format!("Tìm Modrinth lỗi: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::ModrinthInstallHit(hit) => {
+                if self.installing_projects.contains(&hit.project_id) {
+                    return Task::none();
+                }
+                let http = self.ctx.http.clone();
+                let paths = self.ctx.paths.clone();
+                let progress_tx = self.progress_tx.clone();
+                let project_id = hit.project_id.clone();
+
+                if self.modrinth_type == ProjectType::Modpack {
+                    self.installing_projects.insert(project_id.clone());
+                    let concurrency = self.config.download_concurrency;
+                    let title = hit.title.clone();
+                    self.set_banner(
+                        StatusKind::Info,
+                        format!("Đang tải và tạo Instance từ Modpack '{title}'..."),
+                    );
+                    return Task::perform(
+                        async move {
+                            let res = install_mrpack_from_project(
+                                &http,
+                                &paths,
+                                &project_id,
+                                Some(title),
+                                concurrency,
+                                Some(progress_tx),
+                            )
+                            .await
+                            .map_err(|e| e.to_string());
+                            Message::ModrinthModpackFinished {
+                                project_id,
+                                result: res,
+                            }
+                        },
+                        |m| m,
+                    );
+                }
+
+                let Some(mut inst) = self.selected_instance().cloned() else {
+                    self.active_tab = NavTab::Instances;
+                    self.set_banner(
+                        StatusKind::Error,
+                        "Hãy tạo hoặc chọn một Instance trước khi cài Mod/Shader/Resource Pack.",
+                    );
+                    return Task::none();
+                };
+
+                let kind = self
+                    .modrinth_type
+                    .content_kind()
+                    .unwrap_or(ContentKind::Mod);
+                self.installing_projects.insert(project_id.clone());
+                self.set_banner(
+                    StatusKind::Info,
+                    format!(
+                        "Đang cài '{}' (+ thư viện phụ thuộc) vào '{}'...",
+                        hit.title, inst.name
+                    ),
+                );
+
+                Task::perform(
+                    async move {
+                        let res = install_project_with_deps(
+                            &http,
+                            &paths,
+                            &mut inst,
+                            &project_id,
+                            None,
+                            kind,
+                            Some(progress_tx),
+                        )
+                        .await
+                        .map(|rep| (inst, rep))
+                        .map_err(|e| e.to_string());
+                        Message::ModrinthInstallFinished {
+                            project_id,
+                            result: res,
+                        }
+                    },
+                    |m| m,
+                )
+            }
+            Message::ModrinthInstallFinished { project_id, result } => {
+                self.installing_projects.remove(&project_id);
+                self.active_progress = None;
+                match result {
+                    Ok((inst, rep)) => {
+                        self.reload_instances();
+                        let summary = if rep.installed.is_empty() {
+                            format!("Đã cài sẵn trên '{}'.", inst.name)
+                        } else {
+                            format!(
+                                "Đã cài {} mục vào '{}': {}",
+                                rep.installed.len(),
+                                inst.name,
+                                rep.installed.join(", ")
+                            )
+                        };
+                        self.set_banner(StatusKind::Success, summary);
+
+                        if self.config.run_automation_hooks {
+                            let paths = self.ctx.paths.clone();
+                            let http = self.ctx.http.clone();
+                            let scripts = self.script_store.scripts.clone();
+                            let log_tx = self.log_tx.clone();
+                            tokio::spawn(async move {
+                                let results = run_hook(
+                                    paths,
+                                    http,
+                                    &scripts,
+                                    ScriptHook::OnModInstall,
+                                    &inst,
+                                )
+                                .await;
+                                for r in results {
+                                    let _ = log_tx.send(GameLogEntry::system(format!(
+                                        "[Hook OnModInstall] {}: {}",
+                                        r.script_name,
+                                        if r.success { "OK" } else { "ERROR" }
+                                    )));
+                                }
+                            });
+                        }
+                    }
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Cài đặt thất bại: {e}")),
+                }
+                Task::none()
+            }
+            Message::ModrinthModpackFinished { project_id, result } => {
+                self.installing_projects.remove(&project_id);
+                self.active_progress = None;
+                match result {
+                    Ok(inst) => {
+                        self.selected_instance_id = Some(inst.id.clone());
+                        self.reload_instances();
+                        self.active_tab = NavTab::Instances;
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!(
+                                "Đã cài xong Modpack '{}' (MC {} • {})! Bấm Chơi ngay để trải nghiệm.",
+                                inst.name, inst.mc_version, inst.loader
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        self.set_banner(StatusKind::Error, format!("Cài Modpack thất bại: {e}"))
+                    }
+                }
+                Task::none()
+            }
+
+            // Automation & Rhai Scripts
+            Message::SelectScript(id) => {
+                self.selected_script_id = Some(id.clone());
+                if let Some(s) = self.script_store.scripts.iter().find(|s| s.id == id) {
+                    self.script_editor_content = text_editor::Content::with_text(&s.code);
+                }
+                Task::none()
+            }
+            Message::NewScript => {
+                let s = AutomationScript::new(
+                    "Kịch bản mới",
+                    "Kịch bản tự động hóa tùy chỉnh",
+                    ScriptHook::Manual,
+                    "// Rhai Script - API có sẵn: mc.log, mc.backup_worlds, mc.install_mod, mc.update_mods, mc.set_ram, mc.write_option\nmc.log(\"Xin chào từ \" + INSTANCE_NAME);\n",
+                );
+                let id = s.id.clone();
+                self.script_editor_content = text_editor::Content::with_text(&s.code);
+                self.script_store.upsert(s);
+                self.selected_script_id = Some(id);
+                let _ = self.script_store.save(&self.ctx.paths);
+                Task::none()
+            }
+            Message::ImportTemplate(idx) => {
+                if let Some(tpl) = self.templates.get(idx).cloned() {
+                    let mut copy = tpl;
+                    copy.id = uuid::Uuid::new_v4().to_string();
+                    copy.enabled = true;
+                    let id = copy.id.clone();
+                    self.script_editor_content = text_editor::Content::with_text(&copy.code);
+                    self.script_store.upsert(copy.clone());
+                    self.selected_script_id = Some(id);
+                    let _ = self.script_store.save(&self.ctx.paths);
+                    self.set_banner(
+                        StatusKind::Success,
+                        format!("Đã thêm mẫu kịch bản '{}'", copy.name),
+                    );
+                }
+                Task::none()
+            }
+            Message::ToggleScriptEnabled(id, enabled) => {
+                if let Some(s) = self.script_store.scripts.iter_mut().find(|s| s.id == id) {
+                    s.enabled = enabled;
+                }
+                let _ = self.script_store.save(&self.ctx.paths);
+                Task::none()
+            }
+            Message::ScriptNameChanged(v) => {
+                if let Some(s) = self.selected_script_mut() {
+                    s.name = v;
+                }
+                Task::none()
+            }
+            Message::ScriptDescChanged(v) => {
+                if let Some(s) = self.selected_script_mut() {
+                    s.description = v;
+                }
+                Task::none()
+            }
+            Message::ScriptHookSelected(h) => {
+                if let Some(s) = self.selected_script_mut() {
+                    s.hook = h;
+                }
+                Task::none()
+            }
+            Message::ScriptTargetSelected(label) => {
+                let target_id = if label == "Tất cả Instance" {
+                    None
+                } else {
+                    self.instances
+                        .iter()
+                        .find(|i| i.name == label)
+                        .map(|i| i.id.clone())
+                };
+                if let Some(s) = self.selected_script_mut() {
+                    s.target_instance_id = target_id;
+                }
+                Task::none()
+            }
+            Message::ScriptCodeAction(action) => {
+                self.script_editor_content.perform(action);
+                let text_now = self.script_editor_content.text();
+                if let Some(s) = self.selected_script_mut() {
+                    s.code = text_now;
+                }
+                Task::none()
+            }
+            Message::SaveCurrentScript => {
+                let text_now = self.script_editor_content.text();
+                if let Some(s) = self.selected_script_mut() {
+                    s.code = text_now;
+                }
+                match self.script_store.save(&self.ctx.paths) {
+                    Ok(()) => self.set_banner(StatusKind::Success, "Đã lưu kịch bản Rhai!"),
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Lưu kịch bản lỗi: {e}")),
+                }
+                Task::none()
+            }
+            Message::DeleteCurrentScript => {
+                if let Some(id) = self.selected_script_id.take() {
+                    self.script_store.remove(&id);
+                    let _ = self.script_store.save(&self.ctx.paths);
+                    self.selected_script_id =
+                        self.script_store.scripts.first().map(|s| s.id.clone());
+                    let next_code = self
+                        .selected_script()
+                        .map(|s| s.code.as_str())
+                        .unwrap_or("");
+                    self.script_editor_content = text_editor::Content::with_text(next_code);
+                    self.set_banner(StatusKind::Info, "Đã xóa kịch bản.");
+                }
+                Task::none()
+            }
+            Message::RunCurrentScript => {
+                if self.script_running {
+                    return Task::none();
+                }
+                let text_now = self.script_editor_content.text();
+                if let Some(s) = self.selected_script_mut() {
+                    s.code = text_now;
+                }
+                let _ = self.script_store.save(&self.ctx.paths);
+
+                let Some(script) = self.selected_script().cloned() else {
+                    return Task::none();
+                };
+                let target_inst = script
+                    .target_instance_id
+                    .as_deref()
+                    .and_then(|tid| self.instances.iter().find(|i| i.id == tid).cloned())
+                    .or_else(|| self.selected_instance().cloned());
+
+                self.script_running = true;
+                let paths = self.ctx.paths.clone();
+                let http = self.ctx.http.clone();
+                Task::perform(
+                    async move { run_script(paths, http, script, target_inst).await },
+                    Message::ScriptExecuted,
+                )
+            }
+            Message::ScriptExecuted(res) => {
+                self.script_running = false;
+                if res.instance_modified {
+                    self.reload_instances();
+                }
+                for line in &res.logs {
+                    self.push_log(GameLogEntry::system(format!(
+                        "[Rhai: {}] {line}",
+                        res.script_name
+                    )));
+                }
+                if res.success {
+                    self.set_banner(
+                        StatusKind::Success,
+                        format!(
+                            "Chạy '{}' thành công ({} ms).",
+                            res.script_name, res.duration_ms
+                        ),
+                    );
+                } else {
+                    self.set_banner(
+                        StatusKind::Error,
+                        format!(
+                            "Kịch bản '{}' lỗi: {}",
+                            res.script_name,
+                            res.error.as_deref().unwrap_or("unknown")
+                        ),
+                    );
+                }
+                self.last_script_result = Some(res);
+                Task::none()
+            }
+            Message::ToggleVisualBuilder => {
+                self.show_visual_builder = !self.show_visual_builder;
+                Task::none()
+            }
+            Message::VisualActionKindSelected(k) => {
+                self.visual_kind = k;
+                self.visual_arg1.clear();
+                self.visual_arg2.clear();
+                self.visual_arg3.clear();
+                Task::none()
+            }
+            Message::VisualArg1Changed(v) => {
+                self.visual_arg1 = v;
+                Task::none()
+            }
+            Message::VisualArg2Changed(v) => {
+                self.visual_arg2 = v;
+                Task::none()
+            }
+            Message::VisualArg3Changed(v) => {
+                self.visual_arg3 = v;
+                Task::none()
+            }
+            Message::AddVisualAction => {
+                let action = match self.visual_kind {
+                    VisualActionKind::BackupWorlds => VisualAction::BackupWorlds {
+                        world_name: self.visual_arg1.trim().to_string(),
+                    },
+                    VisualActionKind::UpdateAllMods => VisualAction::UpdateAllMods,
+                    VisualActionKind::InstallModrinthMod => VisualAction::InstallModrinthMod {
+                        slug: self.visual_arg1.trim().to_string(),
+                    },
+                    VisualActionKind::ToggleMod => VisualAction::ToggleMod {
+                        filename: self.visual_arg1.trim().to_string(),
+                        enabled: !self.visual_arg2.trim().eq_ignore_ascii_case("false"),
+                    },
+                    VisualActionKind::SetRam => VisualAction::SetRam {
+                        min_mb: self.visual_arg1.trim().parse().unwrap_or(2048),
+                        max_mb: self.visual_arg2.trim().parse().unwrap_or(4096),
+                    },
+                    VisualActionKind::SetJvmArgs => VisualAction::SetJvmArgs {
+                        args: self.visual_arg1.trim().to_string(),
+                    },
+                    VisualActionKind::WriteOption => VisualAction::WriteOption {
+                        relative_path: if self.visual_arg1.trim().is_empty() {
+                            "options.txt".to_string()
+                        } else {
+                            self.visual_arg1.trim().to_string()
+                        },
+                        key: self.visual_arg2.trim().to_string(),
+                        value: self.visual_arg3.trim().to_string(),
+                    },
+                    VisualActionKind::SyncDirectory => VisualAction::SyncDirectory {
+                        source_dir: self.visual_arg1.trim().to_string(),
+                        target_subpath: if self.visual_arg2.trim().is_empty() {
+                            "config".to_string()
+                        } else {
+                            self.visual_arg2.trim().to_string()
+                        },
+                    },
+                    VisualActionKind::LogMessage => VisualAction::LogMessage {
+                        text: self.visual_arg1.clone(),
+                    },
+                };
+                if let Some(s) = self.selected_script_mut() {
+                    s.visual_actions.push(action);
+                }
+                self.visual_arg1.clear();
+                self.visual_arg2.clear();
+                self.visual_arg3.clear();
+                Task::none()
+            }
+            Message::RemoveVisualAction(idx) => {
+                if let Some(s) = self.selected_script_mut()
+                    && idx < s.visual_actions.len()
+                {
+                    s.visual_actions.remove(idx);
+                }
+                Task::none()
+            }
+            Message::CompileVisualToCode => {
+                let compiled = self
+                    .selected_script()
+                    .map(|s| compile_visual_actions_to_rhai(&s.visual_actions));
+                if let Some(code) = compiled {
+                    self.script_editor_content = text_editor::Content::with_text(&code);
+                    if let Some(s) = self.selected_script_mut() {
+                        s.code = code;
+                    }
+                    let _ = self.script_store.save(&self.ctx.paths);
+                    self.set_banner(
+                        StatusKind::Success,
+                        "Đã sinh mã Rhai từ các bước trực quan và lưu lại!",
+                    );
+                }
+                Task::none()
+            }
+
+            // Accounts
+            Message::OfflineUsernameChanged(v) => {
+                self.offline_username_input = v;
+                Task::none()
+            }
+            Message::AddOfflineAccount => {
+                match Account::new_offline(&self.offline_username_input) {
+                    Ok(acc) => {
+                        let name = acc.username.clone();
+                        self.accounts.add_or_update(acc);
+                        let _ = self.accounts.save(&self.ctx.paths.accounts_file());
+                        self.offline_username_input.clear();
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!("Đã thêm và kích hoạt tài khoản Offline '{name}'."),
+                        );
+                    }
+                    Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
+                }
+                Task::none()
+            }
+            Message::StartMicrosoftAuth => {
+                if self.ms_auth_busy {
+                    return Task::none();
+                }
+                self.ms_auth_busy = true;
+                let http = self.ctx.http.clone();
+                let client_id = self.config.microsoft_client_id.clone();
+                Task::perform(
+                    async move {
+                        start_microsoft_device_flow(&http, &client_id)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::MicrosoftDeviceCodeReady,
+                )
+            }
+            Message::MicrosoftDeviceCodeReady(res) => {
+                self.ms_auth_busy = false;
+                match res {
+                    Ok(code) => {
+                        let url = code.verification_uri.clone();
+                        self.ms_device_flow = Some(code);
+                        let _ = open::that(&url);
+                    }
+                    Err(e) => self.set_banner(StatusKind::Error, e),
+                }
+                Task::none()
+            }
+            Message::MicrosoftPollTick => {
+                let Some(flow) = &self.ms_device_flow else {
+                    return Task::none();
+                };
+                let http = self.ctx.http.clone();
+                let client_id = self.config.microsoft_client_id.clone();
+                let device_code = flow.device_code.clone();
+                Task::perform(
+                    async move {
+                        poll_microsoft_device_flow(&http, &client_id, &device_code)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::MicrosoftPollResult,
+                )
+            }
+            Message::MicrosoftPollResult(res) => {
+                match res {
+                    Ok(DevicePollStatus::Pending) | Ok(DevicePollStatus::SlowDown) => {}
+                    Ok(DevicePollStatus::Completed(acc)) => {
+                        let name = acc.username.clone();
+                        self.ms_device_flow = None;
+                        self.accounts.add_or_update(acc);
+                        let _ = self.accounts.save(&self.ctx.paths.accounts_file());
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!("Đăng nhập Microsoft thành công: {name}!"),
+                        );
+                    }
+                    Err(e) => {
+                        self.ms_device_flow = None;
+                        self.set_banner(StatusKind::Error, e);
+                    }
+                }
+                Task::none()
+            }
+            Message::CancelMicrosoftAuth => {
+                self.ms_device_flow = None;
+                Task::none()
+            }
+            Message::OpenUrl(url) => {
+                let _ = open::that(url);
+                Task::none()
+            }
+            Message::SelectAccount(id) => {
+                self.accounts.active_account_id = Some(id);
+                let _ = self.accounts.save(&self.ctx.paths.accounts_file());
+                Task::none()
+            }
+            Message::RemoveAccount(id) => {
+                self.accounts.remove(&id);
+                let _ = self.accounts.save(&self.ctx.paths.accounts_file());
+                self.set_banner(StatusKind::Info, "Đã xóa tài khoản.");
+                Task::none()
+            }
+            Message::RefreshMicrosoftAccount(id) => {
+                let Some(acc) = self.accounts.accounts.iter().find(|a| a.id == id).cloned() else {
+                    return Task::none();
+                };
+                let http = self.ctx.http.clone();
+                let client_id = self.config.microsoft_client_id.clone();
+                Task::perform(
+                    async move {
+                        refresh_microsoft_account(&http, &client_id, &acc)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::AccountRefreshed,
+                )
+            }
+            Message::AccountRefreshed(res) => {
+                match res {
+                    Ok(acc) => {
+                        let name = acc.username.clone();
+                        self.accounts.add_or_update(acc);
+                        let _ = self.accounts.save(&self.ctx.paths.accounts_file());
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!("Đã làm mới phiên đăng nhập {name}."),
+                        );
+                    }
+                    Err(e) => self.set_banner(StatusKind::Error, e),
+                }
+                Task::none()
+            }
+
+            // Console
+            Message::ConsoleFilterChanged(f) => {
+                self.console_filter = f;
+                Task::none()
+            }
+            Message::ConsoleSearchChanged(s) => {
+                self.console_search = s;
+                Task::none()
+            }
+            Message::ClearConsole => {
+                self.logs.clear();
+                Task::none()
+            }
+
+            // Settings & Java
+            Message::ToggleThemeMode => {
+                self.config.theme = match self.config.theme {
+                    ThemeMode::Dark => ThemeMode::Light,
+                    ThemeMode::Light => ThemeMode::Dark,
+                };
+                let _ = self.config.save(&self.ctx.paths.config_file());
+                Task::none()
+            }
+            Message::DefaultMinRamChanged(v) => {
+                self.config.default_min_ram_mb = v;
+                if self.config.default_max_ram_mb < v {
+                    self.config.default_max_ram_mb = v;
+                }
+                Task::none()
+            }
+            Message::DefaultMaxRamChanged(v) => {
+                self.config.default_max_ram_mb = v.max(self.config.default_min_ram_mb);
+                Task::none()
+            }
+            Message::DefaultJvmArgsChanged(v) => {
+                self.config.default_jvm_args = v;
+                Task::none()
+            }
+            Message::DownloadConcurrencyChanged(v) => {
+                self.config.download_concurrency = v.clamp(1, 24);
+                Task::none()
+            }
+            Message::AutoDownloadJavaToggled(v) => {
+                self.config.auto_download_java = v;
+                Task::none()
+            }
+            Message::RunHooksToggled(v) => {
+                self.config.run_automation_hooks = v;
+                Task::none()
+            }
+            Message::MsClientIdChanged(v) => {
+                self.config.microsoft_client_id = v;
+                Task::none()
+            }
+            Message::SaveGlobalSettings => {
+                match self.config.save(&self.ctx.paths.config_file()) {
+                    Ok(()) => self.set_banner(StatusKind::Success, "Đã lưu cài đặt chung!"),
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Lưu cài đặt lỗi: {e}")),
+                }
+                Task::none()
+            }
+            Message::RefreshJavaRuntimes => {
+                self.java_runtimes = discover_java_runtimes(&self.ctx.paths.runtimes_dir());
+                self.java_health = self
+                    .java_runtimes
+                    .iter()
+                    .map(|r| audit_runtime_dependencies(&r.path))
+                    .collect();
+                self.set_banner(
+                    StatusKind::Info,
+                    format!(
+                        "Tìm thấy {} phiên bản Java Runtime.",
+                        self.java_runtimes.len()
+                    ),
+                );
+                Task::none()
+            }
+            Message::DownloadJavaRuntime(major) => {
+                if self.downloading_java.is_some() {
+                    return Task::none();
+                }
+                self.downloading_java = Some(major);
+                self.set_banner(
+                    StatusKind::Info,
+                    format!("Đang tải Adoptium Temurin Java {major} JRE..."),
+                );
+                let http = self.ctx.http.clone();
+                let runtimes_dir = self.ctx.paths.runtimes_dir();
+                let progress_tx = self.progress_tx.clone();
+                Task::perform(
+                    async move {
+                        install_adoptium_jre(&http, &runtimes_dir, major, Some(progress_tx))
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::JavaDownloadFinished,
+                )
+            }
+            Message::JavaDownloadFinished(res) => {
+                self.downloading_java = None;
+                self.active_progress = None;
+                match res {
+                    Ok(rt) => {
+                        self.java_runtimes = discover_java_runtimes(&self.ctx.paths.runtimes_dir());
+                        self.java_health = self
+                            .java_runtimes
+                            .iter()
+                            .map(|r| audit_runtime_dependencies(&r.path))
+                            .collect();
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!(
+                                "Đã cài xong Java {} ({}) tại {}",
+                                rt.major_version,
+                                rt.full_version,
+                                rt.path.display()
+                            ),
+                        );
+                    }
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Tải Java lỗi: {e}")),
+                }
+                Task::none()
+            }
+            Message::OpenDataDir => {
+                let _ = open::that(&self.ctx.paths.root);
+                Task::none()
+            }
+        }
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let sidebar = views::sidebar::view(self, p);
+
+        let page_content: Element<'_, Message> = match self.active_tab {
+            NavTab::Instances => views::instances::view(self, p),
+            NavTab::Modrinth => views::modrinth::view(self, p),
+            NavTab::Automation => views::automation::view(self, p),
+            NavTab::Accounts => views::accounts::view(self, p),
+            NavTab::Console => views::console::view(self, p),
+            NavTab::Settings => views::settings::view(self, p),
+        };
+
+        let mut main_col = column![]
+            .spacing(12)
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        if let Some(banner) = &self.banner {
+            let (bg, fg) = match banner.kind {
+                StatusKind::Success => (
+                    iced::Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.18),
+                    p.accent,
+                ),
+                StatusKind::Error => (
+                    iced::Color::from_rgba(p.danger.r, p.danger.g, p.danger.b, 0.18),
+                    p.danger,
+                ),
+                StatusKind::Info => (
+                    iced::Color::from_rgba(p.info.r, p.info.g, p.info.b, 0.16),
+                    p.info,
+                ),
+            };
+            let banner_bar = container(
+                row![
+                    text(&banner.text).size(13).color(fg).width(Length::Fill),
+                    iced::widget::button(text("✕").size(12))
+                        .on_press(Message::DismissBanner)
+                        .style(crate::theme::secondary_button(p))
+                        .padding([3, 8]),
+                ]
+                .align_y(iced::Alignment::Center)
+                .spacing(10),
+            )
+            .padding([10, 14])
+            .width(Length::Fill)
+            .style(crate::theme::badge_style(bg, fg));
+
+            main_col = main_col.push(banner_bar);
+        }
+
+        main_col = main_col.push(page_content);
+
+        let main_pane = container(main_col)
+            .padding(20)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(page_bg(p));
+
+        row![sidebar, main_pane]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+}
