@@ -14,7 +14,7 @@ public final class OxideCompanionMod {
     public static final int EXPECTED_ABI = OxideNativeBridge.EXPECTED_ABI_VERSION;
     private static volatile OxideNativeRuntime runtime;
 
-    public void onInitializeClient() {
+    public static void onInitializeClient() {
         try {
             OxideNativeBridge candidate = OxideNativeBridge.loadFromSystemProperty();
             if (candidate == null) {

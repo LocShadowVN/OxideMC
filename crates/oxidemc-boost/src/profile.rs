@@ -142,12 +142,9 @@ pub fn sync_companion_mod(
 
     let source = locate_companion_mod_jar()?;
     let _ = std::fs::create_dir_all(&mods_dir);
-    let needs_copy = match (std::fs::metadata(&source), std::fs::metadata(&target)) {
-        (Ok(s), Ok(t)) => s.len() != t.len(),
-        (Ok(_), Err(_)) => true,
-        _ => false,
-    };
-    if needs_copy && std::fs::copy(&source, &target).is_err() {
+    let src_bytes = std::fs::read(&source).ok()?;
+    let needs_copy = std::fs::read(&target).ok().as_deref() != Some(src_bytes.as_slice());
+    if needs_copy && std::fs::write(&target, &src_bytes).is_err() {
         return None;
     }
     Some(format!("Oxide Companion Mod synced ({})", target.display()))
@@ -224,7 +221,7 @@ pub fn build_runtime_plan_with_options(
                 .to_string(),
         );
 
-        if enable_aot_cache {
+        if enable_aot_cache && !use_zgc {
             let cache_dir = instance_dir.join("oxide-cache");
             let _ = std::fs::create_dir_all(&cache_dir);
             let cache_file = cache_dir.join("mc-java25.aot");
@@ -368,7 +365,18 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
         "-XX:+UseShenandoahGC",
         "-XX:+UseParallelGC",
         "-XX:+UseSerialGC",
+        "-XX:ConcGCThreads=",
+        "-XX:+ParallelRefProcEnabled",
+        "-XX:+UnlockExperimentalVMOptions",
+        "-XX:+DisableExplicitGC",
         "-XX:MaxGCPauseMillis=",
+        "-XX:G1NewSizePercent=",
+        "-XX:G1MaxNewSizePercent=",
+        "-XX:G1HeapRegionSize=",
+        "-XX:G1ReservePercent=",
+        "-XX:+PerfDisableSharedMem",
+        "-XX:+UseStringDeduplication",
+        "-XX:+AlwaysPreTouch",
         "-XX:+UseCompactObjectHeaders",
         "-XX:AOTCache=",
         "-XX:AOTCacheOutput=",
@@ -464,25 +472,41 @@ mod tests {
     #[test]
     fn java25_plan_enables_compact_headers_aot_and_zgc() {
         let tmp = tempdir().unwrap();
-        let hw = HardwareProfile {
+        // High-core/RAM machine uses ZGC (AOT cache intentionally disabled with ZGC due to -XX:-UseCompressedOops)
+        let hw_zgc = HardwareProfile {
             cpu_threads: 12,
             total_ram_mb: 16_384,
             gpu_vendor: GpuVendor::Nvidia,
             has_gamemode: false,
         };
-        let plan = build_runtime_plan(&hw, 25, 6144, tmp.path(), BoostPreset::UltraFps);
+        let plan_zgc = build_runtime_plan(&hw_zgc, 25, 6144, tmp.path(), BoostPreset::UltraFps);
+        assert!(
+            plan_zgc
+                .extra_jvm_args
+                .iter()
+                .any(|a| a == "-XX:+UseCompactObjectHeaders")
+        );
+        assert!(plan_zgc.extra_jvm_args.iter().any(|a| a == "-XX:+UseZGC"));
+        assert!(
+            !plan_zgc
+                .extra_jvm_args
+                .iter()
+                .any(|a| a == "-XX:+ZGenerational")
+        );
+        assert!(plan_zgc.aot_cache_path.is_none());
 
+        // G1GC machine enables Java 25 Compact Headers + AOT Cache training -> active
+        let hw_g1 = HardwareProfile {
+            cpu_threads: 4,
+            total_ram_mb: 8_192,
+            gpu_vendor: GpuVendor::Intel,
+            has_gamemode: false,
+        };
+        let plan = build_runtime_plan(&hw_g1, 25, 4096, tmp.path(), BoostPreset::UltraFps);
         assert!(
             plan.extra_jvm_args
                 .iter()
                 .any(|a| a == "-XX:+UseCompactObjectHeaders")
-        );
-        assert!(plan.extra_jvm_args.iter().any(|a| a == "-XX:+UseZGC"));
-        assert!(
-            !plan
-                .extra_jvm_args
-                .iter()
-                .any(|a| a == "-XX:+ZGenerational")
         );
         assert!(
             plan.extra_jvm_args
@@ -494,7 +518,7 @@ mod tests {
         // Simulate completed AOT cache file (>16KiB) -> next run uses -XX:AOTCache=
         let cache = plan.aot_cache_path.unwrap();
         std::fs::write(&cache, vec![0u8; 32 * 1024]).unwrap();
-        let plan2 = build_runtime_plan(&hw, 25, 6144, tmp.path(), BoostPreset::UltraFps);
+        let plan2 = build_runtime_plan(&hw_g1, 25, 4096, tmp.path(), BoostPreset::UltraFps);
         assert!(!plan2.aot_training_mode);
         assert!(
             plan2
@@ -543,6 +567,18 @@ mod tests {
             spec.jvm_args[cp_idx + 1],
             "lwjgl.jar:lwjgl-natives-linux.jar:client.jar"
         );
+        // UnlockExperimentalVMOptions MUST strictly precede experimental G1 flags
+        let unlock_idx = spec
+            .jvm_args
+            .iter()
+            .position(|a| a == "-XX:+UnlockExperimentalVMOptions")
+            .unwrap();
+        let g1_new_idx = spec
+            .jvm_args
+            .iter()
+            .position(|a| a.starts_with("-XX:G1NewSizePercent="))
+            .unwrap();
+        assert!(unlock_idx < g1_new_idx);
         // Native library path must still sit right before -cp, never scrambled by extra flags
         let lib_idx = spec
             .jvm_args
@@ -561,8 +597,8 @@ mod tests {
     fn aot_cache_retrains_when_classpath_changes() {
         let tmp = tempdir().unwrap();
         let hw = HardwareProfile {
-            cpu_threads: 8,
-            total_ram_mb: 16_384,
+            cpu_threads: 4,
+            total_ram_mb: 8_192,
             gpu_vendor: GpuVendor::Intel,
             has_gamemode: false,
         };

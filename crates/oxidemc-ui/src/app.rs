@@ -25,8 +25,8 @@ use oxidemc_core::java::{
 };
 use oxidemc_core::loaders::fetch_loader_versions;
 use oxidemc_core::minecraft::{
-    GameLogEntry, VersionManifest, fetch_version_manifest, latest_crash_report, prepare_launch,
-    repair_instance_files, spawn_minecraft,
+    GameLogEntry, VersionManifest, fetch_version_manifest, latest_crash_report,
+    latest_crash_report_since, prepare_launch, repair_instance_files, spawn_minecraft,
 };
 use oxidemc_core::modrinth::{
     InstallReport, ModrinthHit, ModrinthVersion, ProjectType, SearchQuery, SortOrder, UpdateReport,
@@ -161,6 +161,8 @@ pub struct RunningHandle {
     pub instance_id: String,
     pub instance_name: String,
     pub started_at: Instant,
+    pub started_wall: std::time::SystemTime,
+    pub log_start_idx: usize,
     pub kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
@@ -2013,6 +2015,8 @@ impl OxideApp {
                     instance_id: inst.id.clone(),
                     instance_name: inst.name.clone(),
                     started_at: Instant::now(),
+                    started_wall: std::time::SystemTime::now(),
+                    log_start_idx: self.logs.len(),
                     kill_tx: Some(kill_tx),
                 });
 
@@ -2226,8 +2230,25 @@ impl OxideApp {
             } => {
                 let lang = self.lang();
                 let vi = self.i18n().is_vi();
-                self.running_game = None;
+                let (started_wall, log_start_idx) = self
+                    .running_game
+                    .take()
+                    .map(|h| (Some(h.started_wall), h.log_start_idx))
+                    .unwrap_or((None, 0));
                 self.clear_progress();
+                // Drain any final stderr/stdout lines emitted right before process exit
+                let final_logs = {
+                    let mut buf = Vec::new();
+                    if let Ok(mut rx) = self.log_rx.lock() {
+                        while let Ok(entry) = rx.try_recv() {
+                            buf.push(entry);
+                        }
+                    }
+                    buf
+                };
+                for e in final_logs {
+                    self.push_log(e);
+                }
                 let inst_dir = self.ctx.paths.instance_dir(&instance_id);
                 if let Ok(mut inst) = InstanceManager::new(&self.ctx.paths).get(&instance_id) {
                     inst.total_playtime_secs += elapsed_secs;
@@ -2241,10 +2262,13 @@ impl OxideApp {
                     if elapsed_secs < 15 {
                         invalidate_aot_cache(&inst_dir);
                     }
-                    self.crash_diagnosis = analyze_logs_localized(&self.logs, lang).or_else(|| {
-                        latest_crash_report(&inst_dir)
-                            .and_then(|p| analyze_crash_report_file(&p, lang))
-                    });
+                    let slice_start = log_start_idx.min(self.logs.len());
+                    let session_logs = &self.logs[slice_start..];
+                    self.crash_diagnosis =
+                        analyze_logs_localized(session_logs, lang).or_else(|| {
+                            latest_crash_report_since(&inst_dir, started_wall)
+                                .and_then(|p| analyze_crash_report_file(&p, lang))
+                        });
                     if let Some(diag) = &self.crash_diagnosis {
                         self.set_banner(
                             StatusKind::Error,

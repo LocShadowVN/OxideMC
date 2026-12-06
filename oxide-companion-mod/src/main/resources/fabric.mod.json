@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "oxide-companion",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "name": "Oxide Native FFM Companion",
   "description": "Zero-gameplay-impact Java 25 Project Panama FFM companion connecting Fabric/Quilt clients to Rust liboxidemc_native (ABI v2) with reusable off-heap buffers and zero Mixin conflicts.",
   "authors": ["OxideMC Contributors"],
@@ -9,7 +9,7 @@
   "environment": "client",
   "entrypoints": {
     "client": [
-      "dev.oxidemc.companion.OxideCompanionMod"
+      "dev.oxidemc.companion.OxideCompanionMod::onInitializeClient"
     ]
   },
   "depends": {

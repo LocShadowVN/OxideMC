@@ -2,6 +2,16 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.5.1] — 2026-12-06
+
+### Fixed
+- **JVM Flag Ordering (`G1NewSizePercent` Experimental Option Error)**: Deduplicated `-XX:+UnlockExperimentalVMOptions` and G1GC tuning flags inside `apply_plan_to_launch_spec` so `-XX:+UnlockExperimentalVMOptions` always strictly precedes `-XX:G1NewSizePercent` / `-XX:G1MaxNewSizePercent`.
+- **Java 25 ZGC + AOT Cache Compatibility**: Disabled CDS/AOT Cache flags when Generational ZGC is active (preventing `[error][aot] Cannot use CDS heap data` due to `-XX:-UseCompressedOops`).
+- **Fabric Companion Mod Entrypoint**: Switched `OxideCompanionMod::onInitializeClient` to a Fabric/Quilt functional-interface static entrypoint so it initializes cleanly without requiring compile-time `fabric-loader` interfaces, and synced `oxide-companion.jar` by content bytes.
+- **Session-Scoped Crash Analyzer**: Scoped crash log and `crash-reports/` fallback analysis strictly to the current launch session (flushing final stderr/stdout lines on exit and detecting `Improperly specified VM option` / `Could not create the Java Virtual Machine`), preventing stale crash reports from earlier sessions from being displayed.
+
+---
+
 ## [0.5.0] — 2026-12-06
 
 ### Fixed

@@ -3299,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-boost"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "hex",
  "oxidemc-core",
@@ -3314,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3340,11 +3340,11 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-native"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "oxidemc-script"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3363,7 +3363,7 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-ui"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "chrono",

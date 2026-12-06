@@ -844,6 +844,14 @@ pub async fn repair_instance_files(
 
 /// Find the most recent Minecraft crash report file in `<game_dir>/crash-reports/`.
 pub fn latest_crash_report(game_dir: &Path) -> Option<PathBuf> {
+    latest_crash_report_since(game_dir, None)
+}
+
+/// Find the most recent Minecraft crash report modified on or after `min_mtime` (if specified).
+pub fn latest_crash_report_since(
+    game_dir: &Path,
+    min_mtime: Option<std::time::SystemTime>,
+) -> Option<PathBuf> {
     let dir = game_dir.join("crash-reports");
     if !dir.is_dir() {
         return None;
@@ -862,6 +870,11 @@ pub fn latest_crash_report(game_dir: &Path) -> Option<PathBuf> {
                 .ok()
                 .and_then(|m| m.modified().ok())
                 .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if let Some(floor) = min_mtime
+                && mtime < floor
+            {
+                continue;
+            }
             if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
                 best = Some((mtime, path));
             }

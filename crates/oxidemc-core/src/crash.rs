@@ -110,6 +110,10 @@ fn analyze_line_slice(lines: &[&str], lang: Language) -> Option<CrashDiagnosis> 
             || msg.contains("AOT cache")
             || msg.contains("shared archive file")
             || msg.contains("Unrecognized VM option")
+            || msg.contains("Improperly specified VM option")
+            || msg.contains("is experimental and must be enabled")
+            || msg.contains("Unrecognized option:")
+            || msg.contains("Could not create the Java Virtual Machine")
         {
             return Some(CrashDiagnosis {
                 title: if vi {
@@ -340,6 +344,13 @@ mod tests {
         )];
         let diag = analyze_logs(&logs).unwrap();
         assert!(diag.title.contains("AOT"));
+
+        let vm_err = vec![GameLogEntry::classify(
+            "Test",
+            "Error: VM option 'G1NewSizePercent' is experimental and must be enabled via -XX:+UnlockExperimentalVMOptions.".into(),
+            true,
+        )];
+        assert!(analyze_logs(&vm_err).unwrap().title.contains("JVM"));
     }
 
     #[test]
