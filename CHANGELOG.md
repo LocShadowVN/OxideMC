@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to **OxideMC Launcher** are documented in this file.
+
+## [Unreleased]
+
+### Added
+- **Hybrid Rust-in-Minecraft Expansion (`oxidemc-native`)**:
+  - Spherical Fog + Gribb–Hartmann Frustum combined culling (`oxidemc_cull_sections_sphere_frustum`) to cull invisible corner chunks hidden inside circular fog (~22% fewer draw calls on low-end GPUs).
+  - Bit-packed blockstate palette compression/decompression kernels (`oxidemc_pack_palette_indices` / `oxidemc_unpack_palette_indices`).
+  - Built-in CPU self-benchmark (`oxidemc_native::benchmark`) callable directly from Settings UI to measure Greedy Meshing quad reduction, Frustum+Fog throughput, and 3D DDA occlusion speed on your own machine.
+  - Fabric companion mod skeleton (`oxide-companion-mod/`) demonstrating live Java 25 Project Panama FFM binding to `liboxidemc_native`.
+- **World Manager & Backup Restore**:
+  - Dedicated **Worlds** sub-tab inside each Instance: list worlds with disk size, 1-click single-world ZIP backup, 1-click backup restore, and safe world removal.
+  - **Duplicate Instance** action to clone an instance (configs, mods, settings) before experimenting with new mods.
+- **Automatic Crash Analyzer (`oxidemc-core::crash`)**:
+  - Parses Minecraft logs on non-zero exit codes to diagnose common failures (`UnsupportedClassVersionError` / wrong Java version, `OutOfMemoryError`, missing Fabric/mod dependencies, OpenGL/GLFW driver errors) with actionable Vietnamese/English hints.
+- **Modrinth & UI Polish**:
+  - Pagination (Previous / Next page) in Modrinth Store.
+  - Instant search filter inside the Installed Mods list.
+
+---
+
+## [0.3.0] — 2026-12-06 (First Public Release)
+
+> **Note**: This is the **inaugural public release** of OxideMC Launcher (tagged `v0.3.0` following internal `v0.1.0` core scaffold and `v0.2.0` OxideBoost milestones). Licensed under **GNU GPL-3.0-only**.
+
+### Highlights
+- **100% Pure Rust Stack**: Native GPU-accelerated UI (`iced 0.14`, zero Electron/WebView/JS), pure-Rust TLS (`reqwest 0.13` + `rustls`, zero `libssl` linkage), pure-Rust archives (`zip`, `flate2`, `tar`), and embedded `rhai 1.27` automation engine.
+- **Minecraft 26.x & Java 25 Ready**: Automatic Java major version mapping (`MC 26.1–26.3+` & `26w*` → **Java 25**, `1.20.5–1.21.x` → **Java 21**, `1.17–1.20.4` → **Java 17**, `≤1.16.5` → **Java 8**).
+- **Zero Debian / Linux Dependency Hell**: Isolated portable Eclipse Adoptium Temurin runtime downloads (`~/.local/share/oxidemc/runtimes/`), automatic `glibc`/`musl` detection, JRE → JDK fallback, and post-install `ldd` runtime dependency audit.
+- **OxideBoost Ultra-FPS Runtime (`oxidemc-boost`)**:
+  - Hardware auto-detection (CPU threads, system RAM, NVIDIA/AMD/Intel GPU, Linux GameMode).
+  - Java 25 Compact Object Headers (`-XX:+UseCompactObjectHeaders`, JEP 519), Project Leyden AOT Class-Loading Cache (`-XX:AOTCacheOutput` → `-XX:AOTCache`), and Generational ZGC / low-pause G1GC tuning.
+  - Selectable presets: **Ultra FPS**, **Potato PC (Low-End / iGPU)**, **Balanced**, and **Low Latency**.
+  - 1-click installation of curated zero-gameplay-impact Modrinth optimization mods (`sodium`, `lithium`, `immediatelyfast`, `ferrite-core`, `entityculling`, `modernfix`) + calibrated hardware configs.
+- **Incremental Rust-in-Minecraft Engine (`oxidemc-native`)**:
+  - Pure-Rust `cdylib` exposing C ABI for Java 25 FFM API (`--enable-native-access=ALL-UNNAMED -Doxidemc.native.lib=...`).
+  - Bitmask 3D Greedy Meshing (60%–99% quad reduction), Gribb–Hartmann Frustum Culling, Amanatides–Woo 3D Voxel DDA Occlusion on a 512-byte L1 bitset, and 3D Morton Z-Order hashing.
+- **Modrinth Store & `.mrpack` Management**:
+  - 1-click install for Mods, Modpacks (`.mrpack`), Shaders, and Resource Packs with recursive required dependency resolution and bulk updater.
+  - Async disk-cached Modrinth icon thumbnails and player skin head avatars.
+  - Drag-and-drop local `.mrpack` import + 1-click export Instance to `.mrpack`.
+- **Automation Studio (Rhai + Visual Rule Builder)**:
+  - Lifecycle hooks (`Pre-Launch`, `Post-Exit`, `On-Instance-Create`, `On-Mod-Install`, `Manual`), no-code Visual Rule Builder compiling to Rhai, and 5 built-in templates.
+- **Cross-Platform Packaging**:
+  - Automated GitHub Releases for **Debian/Ubuntu `.deb`** (`amd64`, zero OpenSSL / zero Java `apt` dependencies), Linux `.tar.gz`, Windows `.zip`, and macOS arm64 `.tar.gz` with `SHA256SUMS.txt`.
+
+### Known Limitations / Planned Next
+- **Forge & NeoForge** automated installer patching is planned for a future release (Vanilla, Fabric, Quilt, and Oxide work out of the box).
+- **Microsoft OAuth Device Code** refinement (custom Azure App ID setup / polish) is deferred; Offline/Local accounts with exact Mojang UUIDv3 parity work immediately.

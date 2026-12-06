@@ -233,10 +233,45 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         }
     }
 
+    let current_page = (app.modrinth_offset / 24) + 1;
+    let total_pages = app.modrinth_total.div_ceil(24).max(1);
+    let prev_btn = {
+        let b = button(text("← Trang trước").size(12))
+            .padding([7, 14])
+            .style(secondary_button(p));
+        if app.modrinth_offset >= 24 && !app.modrinth_loading {
+            b.on_press(Message::ModrinthPrevPage)
+        } else {
+            b
+        }
+    };
+    let next_btn = {
+        let b = button(text("Trang sau →").size(12))
+            .padding([7, 14])
+            .style(secondary_button(p));
+        if app.modrinth_offset + 24 < app.modrinth_total && !app.modrinth_loading {
+            b.on_press(Message::ModrinthNextPage)
+        } else {
+            b
+        }
+    };
+    let pager = row![
+        prev_btn,
+        container("").width(Length::Fill),
+        text(format!("Trang {current_page} / {total_pages}"))
+            .size(12)
+            .color(p.text_muted),
+        container("").width(Length::Fill),
+        next_btn,
+    ]
+    .align_y(Alignment::Center)
+    .spacing(12);
+
     column![
         header,
         search_bar,
         scrollable(results_col).height(Length::Fill),
+        pager,
     ]
     .spacing(12)
     .height(Length::Fill)

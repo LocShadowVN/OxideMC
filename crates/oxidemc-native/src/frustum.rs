@@ -118,6 +118,52 @@ impl Frustum {
         }
         visible
     }
+
+    /// Combined **Spherical Fog + Gribb–Hartmann Frustum** batch culling.
+    ///
+    /// Rejects diagonal corner chunks whose closest AABB point lies strictly beyond `fog_radius`
+    /// (`1 - π/4 ≈ 21.5%` fewer chunks on square render grids, zero visual loss inside fog).
+    #[allow(clippy::too_many_arguments)]
+    pub fn cull_sections_sphere_frustum(
+        &self,
+        cam_x: f32,
+        cam_y: f32,
+        cam_z: f32,
+        fog_radius: f32,
+        origins_x: &[f32],
+        origins_y: &[f32],
+        origins_z: &[f32],
+        section_size: f32,
+        out_visible: &mut [u8],
+    ) -> usize {
+        let count = origins_x
+            .len()
+            .min(origins_y.len())
+            .min(origins_z.len())
+            .min(out_visible.len());
+        let fog_r2 = fog_radius * fog_radius;
+        let mut visible = 0usize;
+
+        for i in 0..count {
+            let x0 = origins_x[i];
+            let y0 = origins_y[i];
+            let z0 = origins_z[i];
+            let x1 = x0 + section_size;
+            let y1 = y0 + section_size;
+            let z1 = z0 + section_size;
+
+            // Closest point on AABB to camera
+            let dx = cam_x.clamp(x0, x1) - cam_x;
+            let dy = cam_y.clamp(y0, y1) - cam_y;
+            let dz = cam_z.clamp(z0, z1) - cam_z;
+            let dist_sq = dx * dx + dy * dy + dz * dz;
+
+            let ok = dist_sq <= fog_r2 && self.intersects_aabb(x0, y0, z0, x1, y1, z1);
+            out_visible[i] = u8::from(ok);
+            visible += usize::from(ok);
+        }
+        visible
+    }
 }
 
 #[cfg(test)]
@@ -140,5 +186,24 @@ mod tests {
         let count = frustum.cull_sections_batch(&xs, &ys, &zs, 16.0, &mut vis);
         assert_eq!(count, 2);
         assert_eq!(vis, [1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn spherical_fog_culls_corner_chunks_inside_frustum() {
+        let s = 0.005_f32; // wide clip cube [-200, 200]^3
+        let mvp: [f32; 16] = [
+            s, 0.0, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        let frustum = Frustum::from_mvp_col_major(&mvp);
+        // Chunk 0 near origin (inside fog radius 100), Chunk 1 at diagonal corner (110, 0, 110) ~155 blocks away
+        let xs = [0.0, 110.0];
+        let ys = [0.0, 0.0];
+        let zs = [0.0, 110.0];
+        let mut vis = [0u8; 2];
+
+        let kept = frustum
+            .cull_sections_sphere_frustum(0.0, 0.0, 0.0, 100.0, &xs, &ys, &zs, 16.0, &mut vis);
+        assert_eq!(kept, 1);
+        assert_eq!(vis, [1, 0]);
     }
 }

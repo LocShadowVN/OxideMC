@@ -7,6 +7,7 @@ use crate::frustum::Frustum;
 use crate::greedy_mesh::{GreedyQuad, SECTION_VOLUME, greedy_mesh_section};
 use crate::morton::morton3d_encode;
 use crate::occlusion::is_ray_occluded;
+use crate::palette::{pack_palette_indices, unpack_palette_indices};
 use std::slice;
 
 /// Return the native ABI version so Java companions can verify compatibility at startup.
@@ -56,6 +57,102 @@ pub unsafe extern "C" fn oxidemc_cull_sections_batch(
 
     let frustum = Frustum::from_mvp_col_major(&mvp);
     frustum.cull_sections_batch(xs, ys, zs, section_size, vis)
+}
+
+/// Combined Spherical Fog + Frustum batch culling (`~21.5%` extra corner chunks culled for weak GPUs).
+///
+/// # Safety
+/// Caller must pass valid non-null pointers to arrays of length `>= count` (and `mvp_col_major` of length 16).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn oxidemc_cull_sections_sphere_frustum(
+    mvp_col_major: *const f32,
+    cam_x: f32,
+    cam_y: f32,
+    cam_z: f32,
+    fog_radius: f32,
+    origins_x: *const f32,
+    origins_y: *const f32,
+    origins_z: *const f32,
+    count: usize,
+    section_size: f32,
+    out_visible: *mut u8,
+) -> usize {
+    if mvp_col_major.is_null()
+        || origins_x.is_null()
+        || origins_y.is_null()
+        || origins_z.is_null()
+        || out_visible.is_null()
+        || count == 0
+    {
+        return 0;
+    }
+    let mvp_slice = unsafe { slice::from_raw_parts(mvp_col_major, 16) };
+    let mut mvp = [0.0f32; 16];
+    mvp.copy_from_slice(mvp_slice);
+
+    let xs = unsafe { slice::from_raw_parts(origins_x, count) };
+    let ys = unsafe { slice::from_raw_parts(origins_y, count) };
+    let zs = unsafe { slice::from_raw_parts(origins_z, count) };
+    let vis = unsafe { slice::from_raw_parts_mut(out_visible, count) };
+
+    let frustum = Frustum::from_mvp_col_major(&mvp);
+    frustum.cull_sections_sphere_frustum(
+        cam_x,
+        cam_y,
+        cam_z,
+        fog_radius,
+        xs,
+        ys,
+        zs,
+        section_size,
+        vis,
+    )
+}
+
+/// Pack 4096 `u16` blockstate palette indices into non-spanning `u64` words.
+///
+/// # Safety
+/// `indices` must point to 4096 `u16` values; `out_words` must have length `>= out_word_cap`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_pack_palette_indices(
+    indices: *const u16,
+    bits_per_entry: u8,
+    out_words: *mut u64,
+    out_word_cap: usize,
+) -> usize {
+    if indices.is_null() || out_words.is_null() || out_word_cap == 0 {
+        return 0;
+    }
+    let idx_slice = unsafe { slice::from_raw_parts(indices, SECTION_VOLUME) };
+    let Ok(idx_arr): Result<&[u16; SECTION_VOLUME], _> = idx_slice.try_into() else {
+        return 0;
+    };
+    let words = unsafe { slice::from_raw_parts_mut(out_words, out_word_cap) };
+    pack_palette_indices(idx_arr, bits_per_entry, words)
+}
+
+/// Unpack non-spanning `u64` words back into 4096 `u16` blockstate palette indices.
+/// Returns `1` on success, `0` on invalid input.
+///
+/// # Safety
+/// `words` must point to `word_len` `u64` values; `out_indices` must point to 4096 `u16` slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_unpack_palette_indices(
+    words: *const u64,
+    word_len: usize,
+    bits_per_entry: u8,
+    out_indices: *mut u16,
+) -> u8 {
+    if words.is_null() || out_indices.is_null() || word_len == 0 {
+        return 0;
+    }
+    let w_slice = unsafe { slice::from_raw_parts(words, word_len) };
+    let out_slice = unsafe { slice::from_raw_parts_mut(out_indices, SECTION_VOLUME) };
+    let Ok(out_arr): Result<&mut [u16; SECTION_VOLUME], _> = out_slice.try_into() else {
+        return 0;
+    };
+    u8::from(unpack_palette_indices(w_slice, bits_per_entry, out_arr))
 }
 
 /// Greedy-mesh a 16×16×16 chunk section (`voxels` of length 4096 in Minecraft YZX order)

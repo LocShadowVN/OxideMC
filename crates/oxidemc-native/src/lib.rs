@@ -8,10 +8,12 @@
 //! **100% of Java mods remain compatible** while low-end CPUs/iGPUs gain dramatic reductions in vertex count,
 //! draw calls, and frame-time spikes.
 
+pub mod benchmark;
 pub mod ffi;
 pub mod frustum;
 pub mod greedy_mesh;
 pub mod morton;
 pub mod occlusion;
+pub mod palette;
 
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;

@@ -3369,6 +3369,7 @@ dependencies = [
  "open",
  "oxidemc-boost",
  "oxidemc-core",
+ "oxidemc-native",
  "oxidemc-script",
  "serde",
  "serde_json",

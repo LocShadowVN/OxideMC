@@ -27,12 +27,16 @@
   - Keeps the Minecraft JVM + Fabric/Quilt Mixin layer intact so **100% of Java mods remain compatible**, while progressively offloading CPU-heavy math and rendering bottlenecks to a native Rust shared library (`liboxidemc_native.so` / `.dll` / `.dylib`) via Java 25 Project Panama Foreign Function & Memory API (`--enable-native-access=ALL-UNNAMED -Doxidemc.native.lib=...`).
   - **Mathematical & Algorithmic Kernels for Low-End Hardware**:
     - **Bitmask 3D Greedy Meshing (`oxidemc_greedy_mesh_section`)**: merges coplanar adjacent faces per `16×16×16` chunk section, cutting triangle/quad count by **60%–99%** (e.g. a `16×16` flat floor collapses from 256 quads → 1 quad) with pixel-identical geometry.
-    - **Gribb–Hartmann Frustum Extraction & P-Vertex Batch AABB Culling (`oxidemc_cull_sections_batch`)**: Structure-of-Arrays SIMD-friendly visibility rejection before draw-call submission.
+    - **Gribb–Hartmann Frustum & Spherical Fog Culling (`oxidemc_cull_sections_sphere_frustum`)**: Structure-of-Arrays SIMD-friendly visibility + circular fog radius rejection (~21.5% extra corner chunks culled on square grids with zero visual loss).
     - **Amanatides–Woo 3D Voxel DDA Occlusion (`oxidemc_is_ray_occluded`)**: exact 3D line-of-sight traversal over a 512-byte L1-cache opacity bitset (`[u64; 64]`) to cull hidden entities behind walls in nanoseconds.
-    - **3D Morton Z-Order Curve (`oxidemc_morton3d_encode`)**: spatial locality hashing for CPU L1/L2 cache coherence.
-  - Includes a ready-to-use Java 25 FFM bridge reference at `crates/oxidemc-native/bridge/OxideNativeBridge.java`.
+    - **Bit-Packed Blockstate Palette Compression (`oxidemc_pack_palette_indices`) & 3D Morton Z-Order Curve (`oxidemc_morton3d_encode`)**: non-spanning 64-bit palette packing and spatial locality hashing for CPU L1/L2 cache coherence.
+    - **Built-in Live CPU Self-Benchmark**: click **Benchmark CPU** in Settings to measure Greedy Meshing quad reduction, Frustum+Fog throughput, and 3D DDA speed directly on your hardware.
+  - Includes a Java 25 FFM bridge (`crates/oxidemc-native/bridge/OxideNativeBridge.java`) and Fabric companion mod skeleton (`oxide-companion-mod/`).
+- **World Manager, Instance Duplication & Automatic Crash Analyzer**:
+  - Dedicated **Worlds** tab per instance (disk size, 1-click single-world ZIP backup, 1-click backup restore, safe delete) + 1-click **Duplicate Instance**.
+  - **Automatic Crash Diagnosis (`oxidemc-core::crash`)**: detects Java version mismatches (e.g. class file version `69.0` → Java 25), `OutOfMemoryError`, missing Fabric mod dependencies, Mixin conflicts, and OpenGL/GLFW driver issues directly in Console.
 - **Modrinth Store (1-Click, No API Key Required)**:
-  - Search and filter **Mods**, **Modpacks (`.mrpack`)**, **Shaders**, and **Resource Packs** with async disk-cached mod icon thumbnails and player skin head avatars.
+  - Search, sort, and paginate **Mods**, **Modpacks (`.mrpack`)**, **Shaders**, and **Resource Packs** with async disk-cached mod icon thumbnails, instant installed-mod search filter, and player skin head avatars.
   - Recursive required dependency resolver, 1-click bulk mod updater, **drag-and-drop local `.mrpack` import**, and **1-click Export Instance to `.mrpack`**.
 - **Flexible Authentication**:
   - **Microsoft OAuth 2.0 Device Code Flow** (MSA → Xbox Live → XSTS → Minecraft Services + automatic token refresh).

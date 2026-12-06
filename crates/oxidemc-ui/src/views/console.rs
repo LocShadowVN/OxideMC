@@ -1,7 +1,9 @@
 use crate::app::{LogFilter, Message, OxideApp};
-use crate::theme::{Palette, card_style, danger_button, input_style, nav_button, subtle_box};
+use crate::theme::{
+    Palette, card_style, danger_button, input_style, nav_button, primary_button, subtle_box,
+};
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Font, Length};
+use iced::{Alignment, Color, Element, Font, Length};
 use oxidemc_core::minecraft::LogLevel;
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
@@ -14,11 +16,16 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         ]
         .spacing(4)
         .width(Length::Fill),
+        button(text("🔍 Phân tích Crash").size(13))
+            .padding([8, 14])
+            .style(primary_button(p))
+            .on_press(Message::AnalyzeCrashNow),
         button(text("Xóa Console").size(13))
             .padding([8, 14])
             .style(danger_button(p))
             .on_press(Message::ClearConsole),
     ]
+    .spacing(8)
     .align_y(Alignment::Center);
 
     let filters: &[(LogFilter, &str)] = &[
@@ -104,8 +111,34 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         .height(Length::Fill)
         .style(subtle_box(p));
 
-    column![header, toolbar, log_box]
-        .spacing(12)
-        .height(Length::Fill)
-        .into()
+    let mut page = column![header, toolbar].spacing(12).height(Length::Fill);
+    if let Some(diag) = &app.crash_diagnosis {
+        let diag_card = container(
+            column![
+                text(format!("Chẩn đoán Crash tự động: {}", diag.title))
+                    .size(14)
+                    .color(p.danger),
+                text(format!("Nguyên nhân: {}", diag.cause))
+                    .size(12)
+                    .color(p.text),
+                text(format!("Gợi ý khắc phục: {}", diag.suggestion))
+                    .size(12)
+                    .color(p.accent),
+                text(format!("Log gốc: {}", diag.matched_line))
+                    .font(Font::MONOSPACE)
+                    .size(11)
+                    .color(p.text_muted),
+            ]
+            .spacing(4),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(crate::theme::badge_style(
+            Color::from_rgba(p.danger.r, p.danger.g, p.danger.b, 0.14),
+            p.text,
+        ));
+        page = page.push(diag_card);
+    }
+
+    page.push(log_box).into()
 }

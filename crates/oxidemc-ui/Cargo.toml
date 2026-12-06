@@ -15,6 +15,7 @@ iced.workspace = true
 open.workspace = true
 oxidemc-boost = { path = "../oxidemc-boost" }
 oxidemc-core = { path = "../oxidemc-core" }
+oxidemc-native = { path = "../oxidemc-native" }
 oxidemc-script = { path = "../oxidemc-script" }
 serde.workspace = true
 serde_json.workspace = true

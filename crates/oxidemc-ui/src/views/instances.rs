@@ -1,4 +1,4 @@
-use crate::app::{Message, OxideApp};
+use crate::app::{InstanceSubTab, Message, OxideApp};
 use crate::theme::{
     Palette, card_style, danger_button, input_style, primary_button, secondary_button, subtle_box,
 };
@@ -7,7 +7,7 @@ use iced::widget::{
     button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
 };
 use iced::{Alignment, Color, Element, Length};
-use oxidemc_core::instance::{ContentKind, ModLoader};
+use oxidemc_core::instance::ModLoader;
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let header = row![
@@ -354,6 +354,10 @@ fn instance_detail_panel<'a>(
             .padding([8, 12])
             .style(secondary_button(p))
             .on_press(Message::ExportInstanceMrpack(inst.id.clone())),
+        button(text("⎘ Nhân bản").size(13))
+            .padding([8, 12])
+            .style(secondary_button(p))
+            .on_press(Message::DuplicateInstance(inst.id.clone())),
         button(text("Thư mục").size(13))
             .padding([8, 12])
             .style(secondary_button(p))
@@ -409,26 +413,123 @@ fn instance_detail_panel<'a>(
     .width(Length::Fill)
     .style(subtle_box(p));
 
-    // Installed Content Tabs (Mods / Shaders / Resource Packs)
+    // Installed Content & Worlds Tabs
     let content_tabs = row![
-        content_tab_btn(app, ContentKind::Mod, p),
-        content_tab_btn(app, ContentKind::Shader, p),
-        content_tab_btn(app, ContentKind::ResourcePack, p),
+        sub_tab_btn(app, InstanceSubTab::Mods, "Mods", p),
+        sub_tab_btn(app, InstanceSubTab::Shaders, "Shaders", p),
+        sub_tab_btn(app, InstanceSubTab::ResourcePacks, "Resource Packs", p),
+        sub_tab_btn(app, InstanceSubTab::Worlds, "Thế giới (Worlds)", p),
         container("").width(Length::Fill),
-        text(format!("{} tệp", app.installed_files.len()))
-            .size(12)
-            .color(p.text_muted),
+        if app.instance_sub_tab == InstanceSubTab::Worlds {
+            Element::from(
+                text(format!(
+                    "{} thế giới • {} backup",
+                    app.instance_worlds.len(),
+                    app.instance_backups.len()
+                ))
+                .size(12)
+                .color(p.text_muted),
+            )
+        } else {
+            Element::from(
+                text_input("Lọc nhanh tệp đã cài...", &app.mod_filter_query)
+                    .on_input(Message::ModFilterChanged)
+                    .style(input_style(p))
+                    .padding([5, 10])
+                    .width(Length::Fixed(220.0)),
+            )
+        },
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
     let mut files_col = column![].spacing(6).width(Length::Fill);
-    if app.installed_files.is_empty() {
+    if app.instance_sub_tab == InstanceSubTab::Worlds {
+        if app.instance_worlds.is_empty() {
+            files_col = files_col.push(
+                container(
+                    text("Chưa có thế giới nào trong saves/. Khi bạn tạo map trong Minecraft, thế giới sẽ hiển thị ở đây.")
+                        .size(13)
+                        .color(p.text_muted),
+                )
+                .padding(14)
+                .width(Length::Fill)
+                .style(subtle_box(p)),
+            );
+        } else {
+            for w in &app.instance_worlds {
+                files_col = files_col.push(
+                    container(
+                        row![
+                            column![
+                                text(&w.name).size(14).color(p.text),
+                                text(format!("Dung lượng: {}", format_bytes(w.size_bytes)))
+                                    .size(11)
+                                    .color(p.text_muted),
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                            button(text("⛁ Backup").size(12))
+                                .padding([5, 10])
+                                .style(secondary_button(p))
+                                .on_press(Message::BackupSingleWorld(w.name.clone())),
+                            button(text("Xóa").size(12))
+                                .padding([5, 10])
+                                .style(danger_button(p))
+                                .on_press(Message::DeleteWorld(w.name.clone())),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .style(subtle_box(p)),
+                );
+            }
+        }
+
+        if !app.instance_backups.is_empty() {
+            files_col = files_col.push(divider(p)).push(
+                text("Bản sao lưu (.zip) có thể khôi phục:")
+                    .size(13)
+                    .color(p.info),
+            );
+            for b in &app.instance_backups {
+                files_col = files_col.push(
+                    container(
+                        row![
+                            column![
+                                text(&b.filename).size(13).color(p.text),
+                                text(format_bytes(b.size_bytes))
+                                    .size(11)
+                                    .color(p.text_muted),
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                            button(text("↺ Khôi phục").size(12))
+                                .padding([5, 12])
+                                .style(primary_button(p))
+                                .on_press(Message::RestoreWorldBackup(b.path.clone())),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .style(subtle_box(p)),
+                );
+            }
+        }
+    } else if app.installed_files.is_empty() {
+        let tab_label = app
+            .instance_sub_tab
+            .content_kind()
+            .map(|k| k.display_name())
+            .unwrap_or("tệp");
         files_col = files_col.push(
             container(
                 text(format!(
-                    "Chưa có {} nào trong instance này. Bấm '+ Tải Mod từ Modrinth' để thêm cực nhanh!",
-                    app.content_tab.display_name()
+                    "Chưa có {tab_label} nào trong instance này. Bấm '+ Tải Mod' hoặc '⚡ OxideBoost FPS' để thêm cực nhanh!"
                 ))
                 .size(13)
                 .color(p.text_muted),
@@ -438,12 +539,19 @@ fn instance_detail_panel<'a>(
             .style(subtle_box(p)),
         );
     } else {
+        let needle = app.mod_filter_query.to_ascii_lowercase();
         for f in &app.installed_files {
             let title_text = f
                 .tracked
                 .as_ref()
                 .map(|t| format!("{}  [{}]", t.title, t.version_number))
                 .unwrap_or_else(|| f.filename.clone());
+            if !needle.is_empty()
+                && !title_text.to_ascii_lowercase().contains(&needle)
+                && !f.filename.to_ascii_lowercase().contains(&needle)
+            {
+                continue;
+            }
 
             let status_pill = if f.enabled {
                 pill(
@@ -509,11 +617,16 @@ fn instance_detail_panel<'a>(
     .into()
 }
 
-fn content_tab_btn<'a>(app: &'a OxideApp, kind: ContentKind, p: Palette) -> Element<'a, Message> {
-    let active = app.content_tab == kind;
-    button(text(kind.display_name()).size(13))
+fn sub_tab_btn<'a>(
+    app: &'a OxideApp,
+    tab: InstanceSubTab,
+    label: &'static str,
+    p: Palette,
+) -> Element<'a, Message> {
+    let active = app.instance_sub_tab == tab;
+    button(text(label).size(13))
         .padding([6, 12])
         .style(crate::theme::nav_button(p, active))
-        .on_press(Message::SelectContentTab(kind))
+        .on_press(Message::SelectInstanceSubTab(tab))
         .into()
 }

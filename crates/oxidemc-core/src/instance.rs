@@ -106,6 +106,20 @@ pub struct TrackedProject {
 }
 
 #[derive(Debug, Clone)]
+pub struct WorldInfo {
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackupArchive {
+    pub filename: String,
+    pub path: PathBuf,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
 pub struct InstalledFile {
     pub filename: String,
     pub enabled: bool,
@@ -392,6 +406,161 @@ impl<'a> InstanceManager<'a> {
         Ok(worlds)
     }
 
+    pub fn list_world_details(&self, instance: &Instance) -> CoreResult<Vec<WorldInfo>> {
+        let saves = instance.saves_dir(self.paths);
+        if !saves.exists() {
+            return Ok(Vec::new());
+        }
+        let mut worlds = Vec::new();
+        for entry in std::fs::read_dir(saves)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                let p = entry.path();
+                let size_bytes = dir_size_bytes(&p);
+                let modified = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .map(DateTime::<Utc>::from);
+                worlds.push(WorldInfo {
+                    name: entry.file_name().to_string_lossy().to_string(),
+                    size_bytes,
+                    modified,
+                });
+            }
+        }
+        worlds.sort_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        Ok(worlds)
+    }
+
+    pub fn delete_world(&self, instance: &Instance, world_name: &str) -> CoreResult<()> {
+        let saves = instance.saves_dir(self.paths);
+        let target = crate::modrinth::safe_join(&saves, world_name)?;
+        if target.exists() && target.is_dir() {
+            std::fs::remove_dir_all(target)?;
+        }
+        Ok(())
+    }
+
+    pub fn list_backups(&self, instance: &Instance) -> CoreResult<Vec<BackupArchive>> {
+        let dir = self.paths.backups_dir().join(&instance.id);
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("zip"))
+                    .unwrap_or(false)
+            {
+                let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                out.push(BackupArchive {
+                    filename: entry.file_name().to_string_lossy().to_string(),
+                    path,
+                    size_bytes,
+                });
+            }
+        }
+        out.sort_by(|a, b| b.filename.cmp(&a.filename));
+        Ok(out)
+    }
+
+    /// Safely restore a world backup ZIP into the instance's `saves/` directory.
+    pub fn restore_backup(&self, instance: &Instance, backup_zip: &Path) -> CoreResult<PathBuf> {
+        if !backup_zip.is_file() {
+            return Err(CoreError::NotFound(format!(
+                "Không tìm thấy tệp sao lưu: {}",
+                backup_zip.display()
+            )));
+        }
+        let file = std::fs::File::open(backup_zip)?;
+        let mut archive = zip::ZipArchive::new(file)?;
+
+        // Check if archive contains `level.dat` directly at root (single-world backup)
+        let is_single_world = archive.by_name("level.dat").is_ok();
+        let saves_dir = instance.saves_dir(self.paths);
+        std::fs::create_dir_all(&saves_dir)?;
+
+        let target_base = if is_single_world {
+            let stem = backup_zip
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("restored-world");
+            let folder = format!("restored-{}", sanitize_id(stem));
+            let dir = saves_dir.join(folder);
+            std::fs::create_dir_all(&dir)?;
+            dir
+        } else {
+            saves_dir.clone()
+        };
+
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let out_path = crate::modrinth::safe_join(&target_base, &rel_str)?;
+            if entry.is_dir() {
+                std::fs::create_dir_all(&out_path)?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut out_file = std::fs::File::create(&out_path)?;
+                std::io::copy(&mut entry, &mut out_file)?;
+            }
+        }
+
+        Ok(target_base)
+    }
+
+    /// Clone an existing instance (mods, configs, shaders, resourcepacks, options) under a new ID.
+    pub fn duplicate(&self, id: &str, custom_name: Option<String>) -> CoreResult<Instance> {
+        let src = self.get(id)?;
+        let new_name = custom_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("{} (Copy)", src.name));
+        let mut cloned = Instance::new(
+            new_name,
+            src.mc_version.clone(),
+            src.loader,
+            src.loader_version.clone(),
+        );
+        cloned.min_ram_mb = src.min_ram_mb;
+        cloned.max_ram_mb = src.max_ram_mb;
+        cloned.jvm_args = src.jvm_args.clone();
+        cloned.java_path = src.java_path.clone();
+        cloned.oxide_boost = src.oxide_boost;
+        cloned.tracked_files = src.tracked_files.clone();
+
+        self.create(&cloned)?;
+
+        let src_dir = src.game_dir(self.paths);
+        let dst_dir = cloned.game_dir(self.paths);
+        for sub in ["mods", "config", "shaderpacks", "resourcepacks"] {
+            let from = src_dir.join(sub);
+            if from.exists() {
+                copy_dir_all(&from, &dst_dir.join(sub))?;
+            }
+        }
+        let opts = src_dir.join("options.txt");
+        if opts.is_file() {
+            let _ = std::fs::copy(opts, dst_dir.join("options.txt"));
+        }
+        self.save(&cloned)?;
+        Ok(cloned)
+    }
+
     /// Compress the instance's `saves/` (or a specific world) into a timestamped ZIP in `backups/`.
     pub fn backup_worlds(
         &self,
@@ -429,6 +598,36 @@ impl<'a> InstanceManager<'a> {
         zip.finish()?;
         Ok(zip_path)
     }
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total += dir_size_bytes(&p);
+            } else if let Ok(meta) = entry.metadata() {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> CoreResult<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if sp.is_dir() {
+            copy_dir_all(&sp, &dp)?;
+        } else if sp.is_file() {
+            std::fs::copy(&sp, &dp)?;
+        }
+    }
+    Ok(())
 }
 
 fn zip_dir_recursive(
@@ -507,5 +706,20 @@ mod tests {
         let backup_zip = mgr.backup_worlds(&inst, Some("MyWorld")).unwrap();
         assert!(backup_zip.exists());
         assert!(backup_zip.metadata().unwrap().len() > 20);
+
+        // Test world listing, backup listing, restore, and instance duplication
+        let worlds = mgr.list_world_details(&inst).unwrap();
+        assert_eq!(worlds.len(), 1);
+        assert_eq!(worlds[0].name, "MyWorld");
+
+        let backups = mgr.list_backups(&inst).unwrap();
+        assert_eq!(backups.len(), 1);
+        let restored = mgr.restore_backup(&inst, &backups[0].path).unwrap();
+        assert!(restored.join("level.dat").exists());
+
+        let dup = mgr.duplicate(&inst.id, None).unwrap();
+        assert_ne!(dup.id, inst.id);
+        assert!(dup.name.contains("Copy"));
+        assert_eq!(mgr.list().unwrap().len(), 2);
     }
 }

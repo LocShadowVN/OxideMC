@@ -12,8 +12,11 @@ use oxidemc_core::auth::{
     refresh_microsoft_account, start_microsoft_device_flow,
 };
 use oxidemc_core::config::{LauncherConfig, ThemeMode};
+use oxidemc_core::crash::{CrashDiagnosis, analyze_logs};
 use oxidemc_core::download::{DownloadProgress, fetch_cached_image_bytes};
-use oxidemc_core::instance::{ContentKind, InstalledFile, Instance, InstanceManager, ModLoader};
+use oxidemc_core::instance::{
+    BackupArchive, ContentKind, InstalledFile, Instance, InstanceManager, ModLoader, WorldInfo,
+};
 use oxidemc_core::java::{
     JavaRuntime, RuntimeHealthReport, audit_runtime_dependencies, discover_java_runtimes,
     install_adoptium_jre,
@@ -28,6 +31,7 @@ use oxidemc_core::modrinth::{
     install_project_with_deps, search_projects, update_all_content,
 };
 use oxidemc_core::{LauncherContext, build_http_client};
+use oxidemc_native::benchmark::{NativeBenchmarkReport, run_self_benchmark};
 use oxidemc_script::{
     AutomationScript, ScriptExecutionResult, ScriptHook, ScriptStore, VisualAction,
     builtin_templates, compile_visual_actions_to_rhai, run_hook, run_script,
@@ -46,6 +50,25 @@ pub enum NavTab {
     Accounts,
     Console,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstanceSubTab {
+    Mods,
+    Shaders,
+    ResourcePacks,
+    Worlds,
+}
+
+impl InstanceSubTab {
+    pub fn content_kind(&self) -> Option<ContentKind> {
+        match self {
+            InstanceSubTab::Mods => Some(ContentKind::Mod),
+            InstanceSubTab::Shaders => Some(ContentKind::Shader),
+            InstanceSubTab::ResourcePacks => Some(ContentKind::ResourcePack),
+            InstanceSubTab::Worlds => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,11 +166,17 @@ pub enum Message {
     NewInstLoaderVerSelected(String),
     ToggleShowSnapshots(bool),
     CreateInstanceSubmit,
+    DuplicateInstance(String),
     DeleteInstance(String),
     OpenInstanceFolder(String),
-    SelectContentTab(ContentKind),
+    SelectInstanceSubTab(InstanceSubTab),
+    ModFilterChanged(String),
     ToggleContentFile(String),
     RemoveContentFile(String),
+    BackupSingleWorld(String),
+    DeleteWorld(String),
+    RestoreWorldBackup(PathBuf),
+    RestoreBackupFinished(Result<String, String>),
     InstanceRamMinChanged(u32),
     InstanceRamMaxChanged(u32),
     InstanceJvmArgsChanged(String),
@@ -187,6 +216,8 @@ pub enum Message {
     ModrinthSortChanged(SortOrder),
     ModrinthFilterByInstanceToggled(bool),
     ModrinthSearchSubmit,
+    ModrinthPrevPage,
+    ModrinthNextPage,
     ModrinthSearchResult(Result<(Vec<ModrinthHit>, u32), String>),
     ModrinthInstallHit(ModrinthHit),
     ModrinthInstallFinished {
@@ -238,6 +269,7 @@ pub enum Message {
     // Console
     ConsoleFilterChanged(LogFilter),
     ConsoleSearchChanged(String),
+    AnalyzeCrashNow,
     ClearConsole,
 
     // Settings & Java
@@ -253,6 +285,8 @@ pub enum Message {
     RefreshJavaRuntimes,
     DownloadJavaRuntime(u32),
     JavaDownloadFinished(Result<JavaRuntime, String>),
+    RunNativeBenchmark,
+    NativeBenchmarkFinished(NativeBenchmarkReport),
     OpenDataDir,
 }
 
@@ -278,6 +312,7 @@ pub struct OxideApp {
     pub busy_launch: bool,
     pub running_game: Option<RunningHandle>,
     pub logs: Vec<GameLogEntry>,
+    pub crash_diagnosis: Option<CrashDiagnosis>,
     pub console_filter: LogFilter,
     pub console_search: String,
 
@@ -292,8 +327,11 @@ pub struct OxideApp {
     pub new_inst_loader_version: Option<String>,
 
     // Instance detail view
-    pub content_tab: ContentKind,
+    pub instance_sub_tab: InstanceSubTab,
     pub installed_files: Vec<InstalledFile>,
+    pub mod_filter_query: String,
+    pub instance_worlds: Vec<WorldInfo>,
+    pub instance_backups: Vec<BackupArchive>,
     pub edit_inst_min_ram: u32,
     pub edit_inst_max_ram: u32,
     pub edit_inst_jvm_args: String,
@@ -304,6 +342,7 @@ pub struct OxideApp {
     pub modrinth_sort: SortOrder,
     pub modrinth_filter_instance: bool,
     pub modrinth_loading: bool,
+    pub modrinth_offset: u32,
     pub modrinth_hits: Vec<ModrinthHit>,
     pub modrinth_total: u32,
     pub installing_projects: HashSet<String>,
@@ -333,6 +372,8 @@ pub struct OxideApp {
     pub java_health: Vec<RuntimeHealthReport>,
     pub downloading_java: Option<u32>,
     pub boosting_fps: bool,
+    pub benchmark_running: bool,
+    pub last_benchmark: Option<NativeBenchmarkReport>,
     pub mrpack_import_path: String,
     pub image_cache: HashMap<String, image::Handle>,
     pub pending_images: HashSet<String>,
@@ -407,6 +448,7 @@ impl OxideApp {
             busy_launch: false,
             running_game: None,
             logs: Vec::new(),
+            crash_diagnosis: None,
             console_filter: LogFilter::All,
             console_search: String::new(),
 
@@ -419,8 +461,11 @@ impl OxideApp {
             available_loader_versions: Vec::new(),
             new_inst_loader_version: None,
 
-            content_tab: ContentKind::Mod,
+            instance_sub_tab: InstanceSubTab::Mods,
             installed_files: Vec::new(),
+            mod_filter_query: String::new(),
+            instance_worlds: Vec::new(),
+            instance_backups: Vec::new(),
             edit_inst_min_ram: 1024,
             edit_inst_max_ram: 4096,
             edit_inst_jvm_args: String::new(),
@@ -430,6 +475,7 @@ impl OxideApp {
             modrinth_sort: SortOrder::Downloads,
             modrinth_filter_instance: true,
             modrinth_loading: false,
+            modrinth_offset: 0,
             modrinth_hits: Vec::new(),
             modrinth_total: 0,
             installing_projects: HashSet::new(),
@@ -456,6 +502,8 @@ impl OxideApp {
             java_health,
             downloading_java: None,
             boosting_fps: false,
+            benchmark_running: false,
+            last_benchmark: None,
             mrpack_import_path: String::new(),
             image_cache: HashMap::new(),
             pending_images: HashSet::new(),
@@ -657,17 +705,24 @@ impl OxideApp {
 
     fn sync_selected_instance_fields(&mut self) {
         if let Some(inst) = self.selected_instance().cloned() {
+            let mgr = InstanceManager::new(&self.ctx.paths);
             self.edit_inst_min_ram = inst.min_ram_mb.unwrap_or(self.config.default_min_ram_mb);
             self.edit_inst_max_ram = inst.max_ram_mb.unwrap_or(self.config.default_max_ram_mb);
             self.edit_inst_jvm_args = inst
                 .jvm_args
                 .clone()
                 .unwrap_or_else(|| self.config.default_jvm_args.clone());
-            self.installed_files = InstanceManager::new(&self.ctx.paths)
-                .list_content(&inst, self.content_tab)
-                .unwrap_or_default();
+            if let Some(kind) = self.instance_sub_tab.content_kind() {
+                self.installed_files = mgr.list_content(&inst, kind).unwrap_or_default();
+            } else {
+                self.installed_files.clear();
+            }
+            self.instance_worlds = mgr.list_world_details(&inst).unwrap_or_default();
+            self.instance_backups = mgr.list_backups(&inst).unwrap_or_default();
         } else {
             self.installed_files.clear();
+            self.instance_worlds.clear();
+            self.instance_backups.clear();
         }
     }
 
@@ -688,7 +743,7 @@ impl OxideApp {
             loader,
             sort: self.modrinth_sort,
             limit: 24,
-            offset: 0,
+            offset: self.modrinth_offset,
         }
     }
 
@@ -910,6 +965,20 @@ impl OxideApp {
                 }
                 Task::none()
             }
+            Message::DuplicateInstance(id) => {
+                match InstanceManager::new(&self.ctx.paths).duplicate(&id, None) {
+                    Ok(cloned) => {
+                        self.selected_instance_id = Some(cloned.id.clone());
+                        self.reload_instances();
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!("Đã nhân bản instance thành '{}'!", cloned.name),
+                        );
+                    }
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Nhân bản lỗi: {e}")),
+                }
+                Task::none()
+            }
             Message::DeleteInstance(id) => {
                 if self
                     .running_game
@@ -937,18 +1006,22 @@ impl OxideApp {
                 let _ = open::that(dir);
                 Task::none()
             }
-            Message::SelectContentTab(kind) => {
-                self.content_tab = kind;
+            Message::SelectInstanceSubTab(tab) => {
+                self.instance_sub_tab = tab;
                 self.sync_selected_instance_fields();
                 Task::none()
             }
+            Message::ModFilterChanged(q) => {
+                self.mod_filter_query = q;
+                Task::none()
+            }
             Message::ToggleContentFile(filename) => {
-                if let Some(inst) = self.selected_instance().cloned() {
-                    match InstanceManager::new(&self.ctx.paths).toggle_content(
-                        &inst,
-                        self.content_tab,
-                        &filename,
-                    ) {
+                if let Some(inst) = self.selected_instance().cloned()
+                    && let Some(kind) = self.instance_sub_tab.content_kind()
+                {
+                    match InstanceManager::new(&self.ctx.paths)
+                        .toggle_content(&inst, kind, &filename)
+                    {
                         Ok(new_name) => {
                             self.sync_selected_instance_fields();
                             self.set_banner(
@@ -962,18 +1035,84 @@ impl OxideApp {
                 Task::none()
             }
             Message::RemoveContentFile(filename) => {
-                if let Some(mut inst) = self.selected_instance().cloned() {
-                    match InstanceManager::new(&self.ctx.paths).remove_content(
-                        &mut inst,
-                        self.content_tab,
-                        &filename,
-                    ) {
+                if let Some(mut inst) = self.selected_instance().cloned()
+                    && let Some(kind) = self.instance_sub_tab.content_kind()
+                {
+                    match InstanceManager::new(&self.ctx.paths)
+                        .remove_content(&mut inst, kind, &filename)
+                    {
                         Ok(()) => {
                             self.reload_instances();
                             self.set_banner(StatusKind::Info, format!("Đã gỡ {filename}"));
                         }
                         Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
                     }
+                }
+                Task::none()
+            }
+            Message::BackupSingleWorld(world_name) => {
+                let Some(inst) = self.selected_instance().cloned() else {
+                    return Task::none();
+                };
+                let paths = self.ctx.paths.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            InstanceManager::new(&paths)
+                                .backup_worlds(&inst, Some(&world_name))
+                                .map(|p| p.display().to_string())
+                                .map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Message::BackupFinished,
+                )
+            }
+            Message::DeleteWorld(world_name) => {
+                if let Some(inst) = self.selected_instance().cloned() {
+                    match InstanceManager::new(&self.ctx.paths).delete_world(&inst, &world_name) {
+                        Ok(()) => {
+                            self.sync_selected_instance_fields();
+                            self.set_banner(
+                                StatusKind::Info,
+                                format!("Đã xóa thế giới '{world_name}'."),
+                            );
+                        }
+                        Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
+                    }
+                }
+                Task::none()
+            }
+            Message::RestoreWorldBackup(zip_path) => {
+                let Some(inst) = self.selected_instance().cloned() else {
+                    return Task::none();
+                };
+                let paths = self.ctx.paths.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            InstanceManager::new(&paths)
+                                .restore_backup(&inst, &zip_path)
+                                .map(|p| p.display().to_string())
+                                .map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Message::RestoreBackupFinished,
+                )
+            }
+            Message::RestoreBackupFinished(res) => {
+                match res {
+                    Ok(path) => {
+                        self.sync_selected_instance_fields();
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!("Đã khôi phục bản sao lưu thế giới vào: {path}"),
+                        );
+                    }
+                    Err(e) => self.set_banner(StatusKind::Error, format!("Khôi phục lỗi: {e}")),
                 }
                 Task::none()
             }
@@ -1031,10 +1170,13 @@ impl OxideApp {
             }
             Message::BackupFinished(res) => {
                 match res {
-                    Ok(path) => self.set_banner(
-                        StatusKind::Success,
-                        format!("Đã sao lưu thế giới thành công: {path}"),
-                    ),
+                    Ok(path) => {
+                        self.sync_selected_instance_fields();
+                        self.set_banner(
+                            StatusKind::Success,
+                            format!("Đã sao lưu thế giới thành công: {path}"),
+                        );
+                    }
                     Err(e) => self.set_banner(StatusKind::Error, format!("Sao lưu thất bại: {e}")),
                 }
                 Task::none()
@@ -1469,19 +1611,40 @@ impl OxideApp {
                 let code_str = code
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "stopped".to_string());
-                self.set_banner(
-                    StatusKind::Info,
-                    format!(
-                        "Game đã thoát (mã: {code_str}, thời gian chơi: {} giây).",
-                        elapsed_secs
-                    ),
-                );
+                if code.is_some_and(|c| c != 0) {
+                    self.crash_diagnosis = analyze_logs(&self.logs);
+                    if let Some(diag) = &self.crash_diagnosis {
+                        self.set_banner(
+                            StatusKind::Error,
+                            format!(
+                                "Game thoát lỗi (mã {code_str}) — Chẩn đoán: {} ({})",
+                                diag.title, diag.suggestion
+                            ),
+                        );
+                    } else {
+                        self.set_banner(
+                            StatusKind::Error,
+                            format!(
+                                "Game thoát bất thường (mã: {code_str}). Xem tab Console Log để kiểm tra."
+                            ),
+                        );
+                    }
+                } else {
+                    self.set_banner(
+                        StatusKind::Info,
+                        format!(
+                            "Game đã thoát (mã: {code_str}, thời gian chơi: {} giây).",
+                            elapsed_secs
+                        ),
+                    );
+                }
                 Task::none()
             }
 
             // Modrinth Browser
             Message::ModrinthTypeChanged(t) => {
                 self.modrinth_type = t;
+                self.modrinth_offset = 0;
                 self.trigger_modrinth_search()
             }
             Message::ModrinthQueryChanged(q) => {
@@ -1490,13 +1653,29 @@ impl OxideApp {
             }
             Message::ModrinthSortChanged(s) => {
                 self.modrinth_sort = s;
+                self.modrinth_offset = 0;
                 self.trigger_modrinth_search()
             }
             Message::ModrinthFilterByInstanceToggled(v) => {
                 self.modrinth_filter_instance = v;
+                self.modrinth_offset = 0;
                 self.trigger_modrinth_search()
             }
-            Message::ModrinthSearchSubmit => self.trigger_modrinth_search(),
+            Message::ModrinthSearchSubmit => {
+                self.modrinth_offset = 0;
+                self.trigger_modrinth_search()
+            }
+            Message::ModrinthPrevPage => {
+                self.modrinth_offset = self.modrinth_offset.saturating_sub(24);
+                self.trigger_modrinth_search()
+            }
+            Message::ModrinthNextPage => {
+                if self.modrinth_offset + 24 < self.modrinth_total {
+                    self.modrinth_offset += 24;
+                    return self.trigger_modrinth_search();
+                }
+                Task::none()
+            }
             Message::ModrinthSearchResult(res) => {
                 self.modrinth_loading = false;
                 match res {
@@ -2089,8 +2268,24 @@ impl OxideApp {
                 self.console_search = s;
                 Task::none()
             }
+            Message::AnalyzeCrashNow => {
+                self.crash_diagnosis = analyze_logs(&self.logs);
+                if let Some(diag) = &self.crash_diagnosis {
+                    self.set_banner(
+                        StatusKind::Error,
+                        format!("Phát hiện lỗi: {} — {}", diag.title, diag.suggestion),
+                    );
+                } else {
+                    self.set_banner(
+                        StatusKind::Success,
+                        "Không phát hiện dấu hiệu crash phổ biến nào trong log hiện tại.",
+                    );
+                }
+                Task::none()
+            }
             Message::ClearConsole => {
                 self.logs.clear();
+                self.crash_diagnosis = None;
                 Task::none()
             }
 
@@ -2201,6 +2396,29 @@ impl OxideApp {
                     }
                     Err(e) => self.set_banner(StatusKind::Error, format!("Tải Java lỗi: {e}")),
                 }
+                Task::none()
+            }
+            Message::RunNativeBenchmark => {
+                if self.benchmark_running {
+                    return Task::none();
+                }
+                self.benchmark_running = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(run_self_benchmark)
+                            .await
+                            .unwrap_or_else(|_| run_self_benchmark())
+                    },
+                    Message::NativeBenchmarkFinished,
+                )
+            }
+            Message::NativeBenchmarkFinished(rep) => {
+                self.benchmark_running = false;
+                self.set_banner(
+                    StatusKind::Success,
+                    format!("Benchmark CPU: {}", rep.summary_line()),
+                );
+                self.last_benchmark = Some(rep);
                 Task::none()
             }
             Message::OpenDataDir => {

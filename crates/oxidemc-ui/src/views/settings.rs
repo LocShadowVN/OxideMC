@@ -201,13 +201,41 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             .spacing(12)
             .align_y(Alignment::Center),
             container(
-                text(format!(
-                    "Rust-in-Minecraft FFM Engine (Greedy Meshing / Frustum / 3D DDA): {native_status}"
-                ))
-                .size(12)
-                .color(p.accent),
+                column![
+                    row![
+                        text(format!(
+                            "Rust-in-Minecraft FFM Engine (Greedy Meshing / Fog+Frustum / 3D DDA / Palette): {native_status}"
+                        ))
+                        .size(12)
+                        .color(p.accent)
+                        .width(Length::Fill),
+                        button(
+                            text(if app.benchmark_running {
+                                "Đang đo..."
+                            } else {
+                                "⚡ Chạy Benchmark CPU"
+                            })
+                            .size(12)
+                        )
+                        .padding([6, 12])
+                        .style(primary_button(p))
+                        .on_press(Message::RunNativeBenchmark),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                    text(
+                        app.last_benchmark
+                            .as_ref()
+                            .map(|b| b.summary_line())
+                            .unwrap_or_else(|| "Bấm '⚡ Chạy Benchmark CPU' để đo trực tiếp tốc độ nhân đồ họa Rust trên máy của bạn.".to_string())
+                    )
+                    .font(Font::MONOSPACE)
+                    .size(11)
+                    .color(p.info),
+                ]
+                .spacing(6),
             )
-            .padding([8, 12])
+            .padding([10, 12])
             .width(Length::Fill)
             .style(subtle_box(p)),
             row![

@@ -66,8 +66,10 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         container(
             row![
                 column![
-                    text("Đăng nhập Microsoft (Chính hãng)").size(16).color(p.text),
-                    text("Dùng OAuth 2.0 Device Code an toàn, tự động làm mới token Xbox Live & Minecraft Services.")
+                    text("Đăng nhập Microsoft (Tạm hoãn — nâng cấp ở bản sau)")
+                        .size(15)
+                        .color(p.text_muted),
+                    text("OAuth 2.0 Device Code đã có khung cơ bản nhưng tạm gác để ưu tiên hoàn thiện launcher & engine; khuyên dùng tài khoản Offline/Local ở trên để chơi ngay.")
                         .size(12)
                         .color(p.text_muted),
                 ]
@@ -233,8 +235,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
 
     column![
         header,
-        ms_card,
         offline_card,
+        ms_card,
         scrollable(acc_list).height(Length::Fill),
     ]
     .spacing(12)
