@@ -434,7 +434,7 @@ pub async fn install_adoptium_jre(
             total_files: 2,
             downloaded_bytes: 0,
             current_label: format!(
-                "Đang tải portable Adoptium Java {major_version} ({os}/{arch})..."
+                "Downloading portable Adoptium Java {major_version} ({os}/{arch})..."
             ),
         });
     }
@@ -465,7 +465,7 @@ pub async fn install_adoptium_jre(
             completed_files: 1,
             total_files: 2,
             downloaded_bytes: 0,
-            current_label: format!("Đang giải nén Java {major_version}..."),
+            current_label: format!("Extracting Java {major_version}..."),
         });
     }
 
@@ -510,13 +510,13 @@ pub async fn install_adoptium_jre(
             completed_files: 2,
             total_files: 2,
             downloaded_bytes: 0,
-            current_label: format!("Hoàn tất cài đặt Java {major_version}!"),
+            current_label: format!("Java {major_version} installed!"),
         });
     }
 
     let java_bin = find_java_bin_under(&dest_dir).ok_or_else(|| {
         CoreError::NotFound(format!(
-            "Không tìm thấy binary java sau khi giải nén vào {}",
+            "Could not find java binary after extracting to {}",
             dest_dir.display()
         ))
     })?;

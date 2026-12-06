@@ -1,18 +1,20 @@
+use crate::i18n::I18n;
 use crate::theme::{Palette, iced_theme, page_bg};
 use crate::views;
 use chrono::Utc;
 use iced::widget::{column, container, image, row, text, text_editor};
 use iced::{Element, Length, Subscription, Task, Theme};
 use oxidemc_boost::{
-    BoostPreset, HardwareProfile, OxideStackReport, apply_plan_to_launch_spec, build_runtime_plan,
-    install_oxide_fps_stack, locate_native_bridge_lib,
+    BoostPreset, HardwareProfile, OxideStackReport, apply_plan_to_launch_spec,
+    build_runtime_plan_with_options, install_oxide_fps_stack, invalidate_aot_cache,
+    locate_companion_mod_jar, locate_native_bridge_lib, sync_companion_mod,
 };
 use oxidemc_core::auth::{
     Account, AccountStore, DeviceCodeResponse, DevicePollStatus, poll_microsoft_device_flow,
     refresh_microsoft_account, start_microsoft_device_flow,
 };
-use oxidemc_core::config::{LauncherConfig, ThemeMode};
-use oxidemc_core::crash::{CrashDiagnosis, analyze_logs};
+use oxidemc_core::config::{Language, LauncherConfig, ThemeMode};
+use oxidemc_core::crash::{CrashDiagnosis, analyze_crash_report_file, analyze_logs_localized};
 use oxidemc_core::download::{DownloadProgress, fetch_cached_image_bytes};
 use oxidemc_core::instance::{
     BackupArchive, ContentKind, InstalledFile, Instance, InstanceManager, ModLoader, WorldInfo,
@@ -23,12 +25,13 @@ use oxidemc_core::java::{
 };
 use oxidemc_core::loaders::fetch_loader_versions;
 use oxidemc_core::minecraft::{
-    GameLogEntry, VersionManifest, fetch_version_manifest, prepare_launch, spawn_minecraft,
+    GameLogEntry, VersionManifest, fetch_version_manifest, latest_crash_report, prepare_launch,
+    repair_instance_files, spawn_minecraft,
 };
 use oxidemc_core::modrinth::{
-    InstallReport, ModrinthHit, ProjectType, SearchQuery, SortOrder, UpdateReport,
-    export_instance_to_mrpack, install_mrpack_from_file, install_mrpack_from_project,
-    install_project_with_deps, search_projects, update_all_content,
+    InstallReport, ModrinthHit, ModrinthVersion, ProjectType, SearchQuery, SortOrder, UpdateReport,
+    export_instance_to_mrpack, get_project_versions, install_mrpack_from_file,
+    install_mrpack_from_project, install_project_with_deps, search_projects, update_all_content,
 };
 use oxidemc_core::updater::{
     UpdateInfo, check_for_updates, download_update_installer, launch_update_installer,
@@ -108,22 +111,34 @@ impl VisualActionKind {
         VisualActionKind::SyncDirectory,
         VisualActionKind::LogMessage,
     ];
+
+    pub fn label(&self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::BackupWorlds, Language::En) => "Backup Worlds (ZIP)",
+            (Self::UpdateAllMods, Language::En) => "Update All Modrinth Mods",
+            (Self::InstallModrinthMod, Language::En) => "Install Modrinth Mod (slug)",
+            (Self::ToggleMod, Language::En) => "Enable / Disable Mod (.jar)",
+            (Self::SetRam, Language::En) => "Set Instance RAM",
+            (Self::SetJvmArgs, Language::En) => "Set JVM Args",
+            (Self::WriteOption, Language::En) => "Write options.txt / properties",
+            (Self::SyncDirectory, Language::En) => "Sync Local Directory",
+            (Self::LogMessage, Language::En) => "Write Log Message",
+            (Self::BackupWorlds, Language::Vi) => "Sao lưu Thế giới (ZIP)",
+            (Self::UpdateAllMods, Language::Vi) => "Cập nhật tất cả Mod Modrinth",
+            (Self::InstallModrinthMod, Language::Vi) => "Cài Mod từ Modrinth (slug)",
+            (Self::ToggleMod, Language::Vi) => "Bật / Tắt Mod (.jar)",
+            (Self::SetRam, Language::Vi) => "Đặt RAM cho Instance",
+            (Self::SetJvmArgs, Language::Vi) => "Đặt JVM Args",
+            (Self::WriteOption, Language::Vi) => "Ghi cấu hình options.txt / properties",
+            (Self::SyncDirectory, Language::Vi) => "Đồng bộ thư mục cục bộ",
+            (Self::LogMessage, Language::Vi) => "Ghi thông báo Log",
+        }
+    }
 }
 
 impl std::fmt::Display for VisualActionKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let label = match self {
-            Self::BackupWorlds => "Sao lưu Thế giới (ZIP)",
-            Self::UpdateAllMods => "Cập nhật tất cả Mod Modrinth",
-            Self::InstallModrinthMod => "Cài Mod từ Modrinth (slug)",
-            Self::ToggleMod => "Bật / Tắt Mod (.jar)",
-            Self::SetRam => "Đặt RAM cho Instance",
-            Self::SetJvmArgs => "Đặt JVM Args",
-            Self::WriteOption => "Ghi cấu hình options.txt / properties",
-            Self::SyncDirectory => "Đồng bộ thư mục cục bộ",
-            Self::LogMessage => "Ghi thông báo Log",
-        };
-        f.write_str(label)
+        f.write_str(self.label(Language::En))
     }
 }
 
@@ -162,6 +177,7 @@ pub enum Message {
 
     // Instances
     SelectInstance(String),
+    InstanceSearchChanged(String),
     ToggleCreateForm,
     NewInstNameChanged(String),
     NewInstVersionSelected(String),
@@ -170,7 +186,21 @@ pub enum Message {
     ToggleShowSnapshots(bool),
     CreateInstanceSubmit,
     DuplicateInstance(String),
+    RequestDeleteInstance(String),
+    CancelDeleteInstance,
     DeleteInstance(String),
+    ToggleEditInstance,
+    EditInstNameChanged(String),
+    EditInstVersionSelected(String),
+    EditInstLoaderSelected(ModLoader),
+    EditInstLoaderVerChanged(String),
+    EditInstJavaPathChanged(String),
+    EditInstWidthChanged(String),
+    EditInstHeightChanged(String),
+    EditInstFullscreenToggled(bool),
+    SaveInstanceProfile,
+    RepairInstance(String),
+    RepairInstanceFinished(Result<String, String>),
     OpenInstanceFolder(String),
     SelectInstanceSubTab(InstanceSubTab),
     ModFilterChanged(String),
@@ -217,11 +247,20 @@ pub enum Message {
     ModrinthTypeChanged(ProjectType),
     ModrinthQueryChanged(String),
     ModrinthSortChanged(SortOrder),
+    ModrinthCategoryChanged(Option<String>),
     ModrinthFilterByInstanceToggled(bool),
     ModrinthSearchSubmit,
     ModrinthPrevPage,
     ModrinthNextPage,
     ModrinthSearchResult(Result<(Vec<ModrinthHit>, u32), String>),
+    InspectModrinthVersions(ModrinthHit),
+    ModrinthVersionsLoaded(Result<Vec<ModrinthVersion>, String>),
+    CloseVersionInspector,
+    InstallSpecificModrinthVersion {
+        project_id: String,
+        title: String,
+        version_id: String,
+    },
     ModrinthInstallHit(ModrinthHit),
     ModrinthInstallFinished {
         project_id: String,
@@ -273,22 +312,28 @@ pub enum Message {
     ConsoleFilterChanged(LogFilter),
     ConsoleSearchChanged(String),
     AnalyzeCrashNow,
+    OpenLatestCrashReport,
+    CopyConsoleLogs,
     ClearConsole,
 
     // Settings & Java
+    LanguageSelected(Language),
     ToggleThemeMode,
     DefaultMinRamChanged(u32),
     DefaultMaxRamChanged(u32),
     DefaultJvmArgsChanged(String),
     DownloadConcurrencyChanged(usize),
     AutoDownloadJavaToggled(bool),
+    CustomJavaPathChanged(String),
+    AutoOpenConsoleToggled(bool),
+    EnableAotCacheToggled(bool),
+    AutoSyncCompanionToggled(bool),
     AutoCheckUpdatesToggled(bool),
     CheckForUpdatesNow,
     UpdateCheckFinished(Result<Option<UpdateInfo>, String>),
     DownloadAndInstallUpdate,
     UpdateInstallFinished(Result<String, String>),
     RunHooksToggled(bool),
-    MsClientIdChanged(String),
     SaveGlobalSettings,
     RefreshJavaRuntimes,
     DownloadJavaRuntime(u32),
@@ -335,6 +380,19 @@ pub struct OxideApp {
     pub new_inst_loader_version: Option<String>,
 
     // Instance detail view
+    pub instance_search: String,
+    pub confirm_delete_instance: Option<String>,
+    pub show_edit_instance: bool,
+    pub edit_inst_name: String,
+    pub edit_inst_mc_version: String,
+    pub edit_inst_loader: ModLoader,
+    pub edit_inst_loader_version: String,
+    pub edit_inst_java_path: String,
+    pub edit_inst_width: String,
+    pub edit_inst_height: String,
+    pub edit_inst_fullscreen: bool,
+    pub busy_repair: bool,
+    pub updating_mods: bool,
     pub instance_sub_tab: InstanceSubTab,
     pub installed_files: Vec<InstalledFile>,
     pub mod_filter_query: String,
@@ -348,12 +406,16 @@ pub struct OxideApp {
     pub modrinth_type: ProjectType,
     pub modrinth_query: String,
     pub modrinth_sort: SortOrder,
+    pub modrinth_category: Option<String>,
     pub modrinth_filter_instance: bool,
     pub modrinth_loading: bool,
     pub modrinth_offset: u32,
     pub modrinth_hits: Vec<ModrinthHit>,
     pub modrinth_total: u32,
     pub installing_projects: HashSet<String>,
+    pub inspecting_project: Option<ModrinthHit>,
+    pub inspecting_versions: Vec<ModrinthVersion>,
+    pub loading_versions: bool,
 
     // Automation Studio (Rhai + Visual Rules)
     pub script_store: ScriptStore,
@@ -376,6 +438,8 @@ pub struct OxideApp {
     // Settings, Hardware & Java
     pub hardware: HardwareProfile,
     pub native_bridge_path: Option<PathBuf>,
+    pub companion_mod_path: Option<PathBuf>,
+    pub custom_java_input: String,
     pub java_runtimes: Vec<JavaRuntime>,
     pub java_health: Vec<RuntimeHealthReport>,
     pub downloading_java: Option<u32>,
@@ -425,9 +489,14 @@ impl OxideApp {
             .first()
             .map(|s| s.code.clone())
             .unwrap_or_else(|| {
-                "// Viết mã Rhai tại đây\nmc.log(\"Xin chào từ OxideMC!\");\n".to_string()
+                "// Write Rhai code here\nmc.log(\"Hello from OxideMC!\");\n".to_string()
             });
         let script_editor_content = text_editor::Content::with_text(&initial_code);
+        let custom_java_input = config
+            .custom_java_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
 
         let (log_tx, log_rx) = mpsc::unbounded_channel();
         let (progress_tx, progress_rx) = mpsc::unbounded_channel();
@@ -472,6 +541,19 @@ impl OxideApp {
             available_loader_versions: Vec::new(),
             new_inst_loader_version: None,
 
+            instance_search: String::new(),
+            confirm_delete_instance: None,
+            show_edit_instance: false,
+            edit_inst_name: String::new(),
+            edit_inst_mc_version: String::new(),
+            edit_inst_loader: ModLoader::Oxide,
+            edit_inst_loader_version: String::new(),
+            edit_inst_java_path: String::new(),
+            edit_inst_width: String::new(),
+            edit_inst_height: String::new(),
+            edit_inst_fullscreen: false,
+            busy_repair: false,
+            updating_mods: false,
             instance_sub_tab: InstanceSubTab::Mods,
             installed_files: Vec::new(),
             mod_filter_query: String::new(),
@@ -484,12 +566,16 @@ impl OxideApp {
             modrinth_type: ProjectType::Mod,
             modrinth_query: String::new(),
             modrinth_sort: SortOrder::Downloads,
+            modrinth_category: None,
             modrinth_filter_instance: true,
             modrinth_loading: false,
             modrinth_offset: 0,
             modrinth_hits: Vec::new(),
             modrinth_total: 0,
             installing_projects: HashSet::new(),
+            inspecting_project: None,
+            inspecting_versions: Vec::new(),
+            loading_versions: false,
 
             script_store,
             selected_script_id,
@@ -509,6 +595,8 @@ impl OxideApp {
 
             hardware,
             native_bridge_path: locate_native_bridge_lib(),
+            companion_mod_path: locate_companion_mod_jar(),
+            custom_java_input,
             java_runtimes,
             java_health,
             downloading_java: None,
@@ -582,6 +670,31 @@ impl OxideApp {
         Palette::for_mode(self.config.theme)
     }
 
+    pub fn lang(&self) -> Language {
+        self.config.language
+    }
+
+    pub fn i18n(&self) -> I18n {
+        I18n::new(self.config.language)
+    }
+
+    fn has_active_progress_task(&self) -> bool {
+        self.busy_launch
+            || self.busy_repair
+            || self.boosting_fps
+            || self.updating_mods
+            || !self.installing_projects.is_empty()
+            || self.downloading_java.is_some()
+            || self.updating_app
+    }
+
+    fn clear_progress(&mut self) {
+        if let Ok(mut rx) = self.progress_rx.lock() {
+            while rx.try_recv().is_ok() {}
+        }
+        self.active_progress = None;
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         let ui_tick = iced::time::every(Duration::from_millis(200)).map(|_| Message::PollTick);
         let file_drop = iced::event::listen_with(|event, _status, _id| {
@@ -643,10 +756,15 @@ impl OxideApp {
     }
 
     fn start_local_mrpack_import(&mut self, path: PathBuf) -> Task<Message> {
+        let vi = self.i18n().is_vi();
         if !path.is_file() {
             self.set_banner(
                 StatusKind::Error,
-                format!("Không tìm thấy tệp .mrpack: {}", path.display()),
+                if vi {
+                    format!("Không tìm thấy tệp .mrpack: {}", path.display())
+                } else {
+                    format!("Modpack file not found: {}", path.display())
+                },
             );
             return Task::none();
         }
@@ -655,9 +773,14 @@ impl OxideApp {
             .and_then(|s| s.to_str())
             .unwrap_or("modpack.mrpack")
             .to_string();
+        self.installing_projects.insert(label.clone());
         self.set_banner(
             StatusKind::Info,
-            format!("Đang nhập Modpack cục bộ '{label}'..."),
+            if vi {
+                format!("Đang nhập Modpack cục bộ '{label}'...")
+            } else {
+                format!("Importing local Modpack '{label}'...")
+            },
         );
         let http = self.ctx.http.clone();
         let paths = self.ctx.paths.clone();
@@ -730,6 +853,21 @@ impl OxideApp {
     fn sync_selected_instance_fields(&mut self) {
         if let Some(inst) = self.selected_instance().cloned() {
             let mgr = InstanceManager::new(&self.ctx.paths);
+            self.edit_inst_name = inst.name.clone();
+            self.edit_inst_mc_version = inst.mc_version.clone();
+            self.edit_inst_loader = inst.loader;
+            self.edit_inst_loader_version = inst.loader_version.clone().unwrap_or_default();
+            self.edit_inst_java_path = inst
+                .java_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            self.edit_inst_width = inst.window_width.map(|v| v.to_string()).unwrap_or_default();
+            self.edit_inst_height = inst
+                .window_height
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            self.edit_inst_fullscreen = inst.fullscreen;
             self.edit_inst_min_ram = inst.min_ram_mb.unwrap_or(self.config.default_min_ram_mb);
             self.edit_inst_max_ram = inst.max_ram_mb.unwrap_or(self.config.default_max_ram_mb);
             self.edit_inst_jvm_args = inst
@@ -765,6 +903,11 @@ impl OxideApp {
             project_type: self.modrinth_type,
             mc_version: mc_ver,
             loader,
+            category: if matches!(self.modrinth_type, ProjectType::Mod | ProjectType::Modpack) {
+                self.modrinth_category.clone()
+            } else {
+                None
+            },
             sort: self.modrinth_sort,
             limit: 24,
             offset: self.modrinth_offset,
@@ -835,14 +978,19 @@ impl OxideApp {
                 for e in drained {
                     self.push_log(e);
                 }
-                // Drain download progress
+                // Drain download progress (and drop stale events once no download task is running)
+                let active = self.has_active_progress_task();
                 if let Ok(mut rx) = self.progress_rx.lock() {
                     let mut latest = None;
                     while let Ok(p) = rx.try_recv() {
                         latest = Some(p);
                     }
-                    if let Some(p) = latest {
-                        self.active_progress = Some(p);
+                    if active {
+                        if let Some(p) = latest {
+                            self.active_progress = Some(p);
+                        }
+                    } else {
+                        self.active_progress = None;
                     }
                 }
                 // Check game exit signal
@@ -874,7 +1022,7 @@ impl OxideApp {
                     Err(e) => {
                         self.push_log(GameLogEntry::classify(
                             "Mojang",
-                            format!("Không tải được danh sách phiên bản Minecraft: {e}"),
+                            format!("Failed to load Minecraft version manifest: {e}"),
                             true,
                         ));
                     }
@@ -899,9 +1047,15 @@ impl OxideApp {
             // Instances
             Message::SelectInstance(id) => {
                 self.selected_instance_id = Some(id.clone());
+                self.confirm_delete_instance = None;
+                self.show_edit_instance = false;
                 self.config.last_selected_instance = Some(id);
                 let _ = self.config.save(&self.ctx.paths.config_file());
                 self.sync_selected_instance_fields();
+                Task::none()
+            }
+            Message::InstanceSearchChanged(q) => {
+                self.instance_search = q;
                 Task::none()
             }
             Message::ToggleCreateForm => {
@@ -947,6 +1101,7 @@ impl OxideApp {
                     self.new_inst_loader,
                     self.new_inst_loader_version.clone(),
                 );
+                let vi = self.i18n().is_vi();
                 let mgr = InstanceManager::new(&self.ctx.paths);
                 match mgr.create(&inst) {
                     Ok(()) => {
@@ -956,10 +1111,17 @@ impl OxideApp {
                         self.reload_instances();
                         self.set_banner(
                             StatusKind::Success,
-                            format!(
-                                "Đã tạo instance '{}' (MC {} • {})",
-                                inst.name, inst.mc_version, inst.loader
-                            ),
+                            if vi {
+                                format!(
+                                    "Đã tạo instance '{}' (MC {} • {})",
+                                    inst.name, inst.mc_version, inst.loader
+                                )
+                            } else {
+                                format!(
+                                    "Created instance '{}' (MC {} • {})",
+                                    inst.name, inst.mc_version, inst.loader
+                                )
+                            },
                         );
                         if self.config.run_automation_hooks {
                             let paths = self.ctx.paths.clone();
@@ -985,25 +1147,54 @@ impl OxideApp {
                             });
                         }
                     }
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Tạo instance lỗi: {e}")),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Tạo instance lỗi: {e}")
+                        } else {
+                            format!("Failed to create instance: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
             Message::DuplicateInstance(id) => {
+                let vi = self.i18n().is_vi();
                 match InstanceManager::new(&self.ctx.paths).duplicate(&id, None) {
                     Ok(cloned) => {
                         self.selected_instance_id = Some(cloned.id.clone());
                         self.reload_instances();
                         self.set_banner(
                             StatusKind::Success,
-                            format!("Đã nhân bản instance thành '{}'!", cloned.name),
+                            if vi {
+                                format!("Đã nhân bản instance thành '{}'!", cloned.name)
+                            } else {
+                                format!("Duplicated instance as '{}'!", cloned.name)
+                            },
                         );
                     }
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Nhân bản lỗi: {e}")),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Nhân bản lỗi: {e}")
+                        } else {
+                            format!("Duplicate failed: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
+            Message::RequestDeleteInstance(id) => {
+                self.confirm_delete_instance = Some(id);
+                Task::none()
+            }
+            Message::CancelDeleteInstance => {
+                self.confirm_delete_instance = None;
+                Task::none()
+            }
             Message::DeleteInstance(id) => {
+                let vi = self.i18n().is_vi();
+                self.confirm_delete_instance = None;
                 if self
                     .running_game
                     .as_ref()
@@ -1012,16 +1203,199 @@ impl OxideApp {
                 {
                     self.set_banner(
                         StatusKind::Error,
-                        "Không thể xóa instance đang chạy. Hãy dừng game trước.",
+                        if vi {
+                            "Không thể xóa instance đang chạy. Hãy dừng game trước."
+                        } else {
+                            "Cannot delete a running instance. Stop the game first."
+                        },
                     );
                     return Task::none();
                 }
                 match InstanceManager::new(&self.ctx.paths).delete(&id) {
                     Ok(()) => {
+                        self.show_edit_instance = false;
                         self.reload_instances();
-                        self.set_banner(StatusKind::Info, "Đã xóa instance.");
+                        self.set_banner(
+                            StatusKind::Info,
+                            if vi {
+                                "Đã xóa instance."
+                            } else {
+                                "Instance deleted."
+                            },
+                        );
                     }
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Xóa lỗi: {e}")),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Xóa lỗi: {e}")
+                        } else {
+                            format!("Delete failed: {e}")
+                        },
+                    ),
+                }
+                Task::none()
+            }
+            Message::ToggleEditInstance => {
+                self.show_edit_instance = !self.show_edit_instance;
+                if self.show_edit_instance {
+                    self.sync_selected_instance_fields();
+                }
+                Task::none()
+            }
+            Message::EditInstNameChanged(v) => {
+                self.edit_inst_name = v;
+                Task::none()
+            }
+            Message::EditInstVersionSelected(v) => {
+                self.edit_inst_mc_version = v;
+                Task::none()
+            }
+            Message::EditInstLoaderSelected(l) => {
+                self.edit_inst_loader = l;
+                if l == ModLoader::Vanilla {
+                    self.edit_inst_loader_version.clear();
+                }
+                Task::none()
+            }
+            Message::EditInstLoaderVerChanged(v) => {
+                self.edit_inst_loader_version = v;
+                Task::none()
+            }
+            Message::EditInstJavaPathChanged(v) => {
+                self.edit_inst_java_path = v;
+                Task::none()
+            }
+            Message::EditInstWidthChanged(v) => {
+                self.edit_inst_width = v;
+                Task::none()
+            }
+            Message::EditInstHeightChanged(v) => {
+                self.edit_inst_height = v;
+                Task::none()
+            }
+            Message::EditInstFullscreenToggled(v) => {
+                self.edit_inst_fullscreen = v;
+                Task::none()
+            }
+            Message::SaveInstanceProfile => {
+                let vi = self.i18n().is_vi();
+                if let Some(mut inst) = self.selected_instance().cloned() {
+                    let trimmed_name = self.edit_inst_name.trim();
+                    if !trimmed_name.is_empty() {
+                        inst.name = trimmed_name.to_string();
+                    }
+                    if !self.edit_inst_mc_version.trim().is_empty() {
+                        inst.mc_version = self.edit_inst_mc_version.trim().to_string();
+                    }
+                    inst.loader = self.edit_inst_loader;
+                    let lv = self.edit_inst_loader_version.trim();
+                    inst.loader_version = if inst.loader == ModLoader::Vanilla || lv.is_empty() {
+                        None
+                    } else {
+                        Some(lv.to_string())
+                    };
+                    let jp = self.edit_inst_java_path.trim();
+                    inst.java_path = if jp.is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(jp))
+                    };
+                    inst.window_width = self.edit_inst_width.trim().parse::<u32>().ok();
+                    inst.window_height = self.edit_inst_height.trim().parse::<u32>().ok();
+                    inst.fullscreen = self.edit_inst_fullscreen;
+
+                    invalidate_aot_cache(&inst.game_dir(&self.ctx.paths));
+                    match InstanceManager::new(&self.ctx.paths).save(&inst) {
+                        Ok(()) => {
+                            self.show_edit_instance = false;
+                            self.reload_instances();
+                            self.set_banner(
+                                StatusKind::Success,
+                                if vi {
+                                    format!("Đã cập nhật thông tin Instance '{}'.", inst.name)
+                                } else {
+                                    format!("Saved profile for '{}'.", inst.name)
+                                },
+                            );
+                        }
+                        Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
+                    }
+                }
+                Task::none()
+            }
+            Message::RepairInstance(id) => {
+                let vi = self.i18n().is_vi();
+                if self.busy_repair || self.busy_launch {
+                    return Task::none();
+                }
+                let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
+                    return Task::none();
+                };
+                let account =
+                    self.accounts.active_account().cloned().unwrap_or_else(|| {
+                        Account::new_offline("Player").expect("valid offline name")
+                    });
+                self.busy_repair = true;
+                self.set_banner(
+                    StatusKind::Info,
+                    if vi {
+                        format!(
+                            "Đang kiểm tra SHA-1, thư viện và giải nén lại natives cho '{}'...",
+                            inst.name
+                        )
+                    } else {
+                        format!(
+                            "Verifying SHA-1 checksums, libraries, and re-extracting natives for '{}'...",
+                            inst.name
+                        )
+                    },
+                );
+                let http = self.ctx.http.clone();
+                let paths = self.ctx.paths.clone();
+                let config = self.config.clone();
+                let progress_tx = self.progress_tx.clone();
+                Task::perform(
+                    async move {
+                        invalidate_aot_cache(&inst.game_dir(&paths));
+                        let spec = repair_instance_files(
+                            &http,
+                            &paths,
+                            &config,
+                            &inst,
+                            &account,
+                            Some(progress_tx),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        Ok(format!(
+                            "{} (Java {}, MainClass: {})",
+                            inst.name, spec.java_major, spec.main_class
+                        ))
+                    },
+                    Message::RepairInstanceFinished,
+                )
+            }
+            Message::RepairInstanceFinished(res) => {
+                let vi = self.i18n().is_vi();
+                self.busy_repair = false;
+                self.clear_progress();
+                match res {
+                    Ok(summary) => self.set_banner(
+                        StatusKind::Success,
+                        if vi {
+                            format!("Đã kiểm tra & sửa toàn bộ tệp game và natives thành công: {summary}")
+                        } else {
+                            format!("Verified & repaired game files and natives cleanly: {summary}")
+                        },
+                    ),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Kiểm tra/sửa tệp thất bại: {e}")
+                        } else {
+                            format!("Verify / repair failed: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
@@ -1040,6 +1414,7 @@ impl OxideApp {
                 Task::none()
             }
             Message::ToggleContentFile(filename) => {
+                let vi = self.i18n().is_vi();
                 if let Some(inst) = self.selected_instance().cloned()
                     && let Some(kind) = self.instance_sub_tab.content_kind()
                 {
@@ -1050,7 +1425,11 @@ impl OxideApp {
                             self.sync_selected_instance_fields();
                             self.set_banner(
                                 StatusKind::Info,
-                                format!("Đã đổi trạng thái -> {new_name}"),
+                                if vi {
+                                    format!("Đã đổi trạng thái -> {new_name}")
+                                } else {
+                                    format!("Toggled -> {new_name}")
+                                },
                             );
                         }
                         Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
@@ -1059,6 +1438,7 @@ impl OxideApp {
                 Task::none()
             }
             Message::RemoveContentFile(filename) => {
+                let vi = self.i18n().is_vi();
                 if let Some(mut inst) = self.selected_instance().cloned()
                     && let Some(kind) = self.instance_sub_tab.content_kind()
                 {
@@ -1067,7 +1447,14 @@ impl OxideApp {
                     {
                         Ok(()) => {
                             self.reload_instances();
-                            self.set_banner(StatusKind::Info, format!("Đã gỡ {filename}"));
+                            self.set_banner(
+                                StatusKind::Info,
+                                if vi {
+                                    format!("Đã gỡ {filename}")
+                                } else {
+                                    format!("Removed {filename}")
+                                },
+                            );
                         }
                         Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
                     }
@@ -1094,13 +1481,18 @@ impl OxideApp {
                 )
             }
             Message::DeleteWorld(world_name) => {
+                let vi = self.i18n().is_vi();
                 if let Some(inst) = self.selected_instance().cloned() {
                     match InstanceManager::new(&self.ctx.paths).delete_world(&inst, &world_name) {
                         Ok(()) => {
                             self.sync_selected_instance_fields();
                             self.set_banner(
                                 StatusKind::Info,
-                                format!("Đã xóa thế giới '{world_name}'."),
+                                if vi {
+                                    format!("Đã xóa thế giới '{world_name}'.")
+                                } else {
+                                    format!("Deleted world '{world_name}'.")
+                                },
                             );
                         }
                         Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
@@ -1128,15 +1520,27 @@ impl OxideApp {
                 )
             }
             Message::RestoreBackupFinished(res) => {
+                let vi = self.i18n().is_vi();
                 match res {
                     Ok(path) => {
                         self.sync_selected_instance_fields();
                         self.set_banner(
                             StatusKind::Success,
-                            format!("Đã khôi phục bản sao lưu thế giới vào: {path}"),
+                            if vi {
+                                format!("Đã khôi phục bản sao lưu thế giới vào: {path}")
+                            } else {
+                                format!("Restored world backup into: {path}")
+                            },
                         );
                     }
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Khôi phục lỗi: {e}")),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Khôi phục lỗi: {e}")
+                        } else {
+                            format!("Restore failed: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
@@ -1156,6 +1560,7 @@ impl OxideApp {
                 Task::none()
             }
             Message::SaveInstanceSettings => {
+                let vi = self.i18n().is_vi();
                 if let Some(mut inst) = self.selected_instance().cloned() {
                     inst.min_ram_mb = Some(self.edit_inst_min_ram);
                     inst.max_ram_mb = Some(self.edit_inst_max_ram);
@@ -1165,7 +1570,11 @@ impl OxideApp {
                             self.reload_instances();
                             self.set_banner(
                                 StatusKind::Success,
-                                format!("Đã lưu cấu hình RAM/JVM cho '{}'", inst.name),
+                                if vi {
+                                    format!("Đã lưu cấu hình RAM/JVM cho '{}'", inst.name)
+                                } else {
+                                    format!("Saved RAM/JVM settings for '{}'", inst.name)
+                                },
                             );
                         }
                         Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
@@ -1193,28 +1602,49 @@ impl OxideApp {
                 )
             }
             Message::BackupFinished(res) => {
+                let vi = self.i18n().is_vi();
                 match res {
                     Ok(path) => {
                         self.sync_selected_instance_fields();
                         self.set_banner(
                             StatusKind::Success,
-                            format!("Đã sao lưu thế giới thành công: {path}"),
+                            if vi {
+                                format!("Đã sao lưu thế giới thành công: {path}")
+                            } else {
+                                format!("World backup saved: {path}")
+                            },
                         );
                     }
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Sao lưu thất bại: {e}")),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Sao lưu thất bại: {e}")
+                        } else {
+                            format!("Backup failed: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
             Message::UpdateInstanceMods(id) => {
+                let vi = self.i18n().is_vi();
+                if self.updating_mods {
+                    return Task::none();
+                }
                 let Some(mut inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
                     return Task::none();
                 };
+                self.updating_mods = true;
                 let http = self.ctx.http.clone();
                 let paths = self.ctx.paths.clone();
                 let progress_tx = self.progress_tx.clone();
                 self.set_banner(
                     StatusKind::Info,
-                    format!("Đang kiểm tra cập nhật mod cho '{}'...", inst.name),
+                    if vi {
+                        format!("Đang kiểm tra cập nhật mod cho '{}'...", inst.name)
+                    } else {
+                        format!("Checking for mod updates in '{}'...", inst.name)
+                    },
                 );
                 Task::perform(
                     async move {
@@ -1227,21 +1657,39 @@ impl OxideApp {
                 )
             }
             Message::ModsUpdated(res) => {
-                self.active_progress = None;
+                let vi = self.i18n().is_vi();
+                self.updating_mods = false;
+                self.clear_progress();
                 match res {
                     Ok((_inst, rep)) => {
                         self.reload_instances();
                         self.set_banner(
                             StatusKind::Success,
-                            format!(
-                                "Cập nhật xong: {} mod mới, {} đã mới nhất, {} lỗi.",
-                                rep.updated.len(),
-                                rep.up_to_date,
-                                rep.failed.len()
-                            ),
+                            if vi {
+                                format!(
+                                    "Cập nhật xong: {} mod mới, {} đã mới nhất, {} lỗi.",
+                                    rep.updated.len(),
+                                    rep.up_to_date,
+                                    rep.failed.len()
+                                )
+                            } else {
+                                format!(
+                                    "Update complete: {} updated, {} up to date, {} failed.",
+                                    rep.updated.len(),
+                                    rep.up_to_date,
+                                    rep.failed.len()
+                                )
+                            },
                         );
                     }
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Cập nhật mod lỗi: {e}")),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Cập nhật mod lỗi: {e}")
+                        } else {
+                            format!("Mod update failed: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
@@ -1254,6 +1702,7 @@ impl OxideApp {
                 Task::none()
             }
             Message::ApplyOxideBoostStack(id) => {
+                let vi = self.i18n().is_vi();
                 if self.boosting_fps {
                     return Task::none();
                 }
@@ -1263,10 +1712,17 @@ impl OxideApp {
                 self.boosting_fps = true;
                 self.set_banner(
                     StatusKind::Info,
-                    format!(
-                        "OxideBoost đang cài bộ Ultra-FPS (Sodium/Lithium/ImmediatelyFast/FerriteCore/EntityCulling/ModernFix) & tối ưu config cho '{}'...",
-                        inst.name
-                    ),
+                    if vi {
+                        format!(
+                            "OxideBoost đang cài bộ Ultra-FPS (Sodium/Lithium/ImmediatelyFast/FerriteCore/EntityCulling/ModernFix) & tối ưu config cho '{}'...",
+                            inst.name
+                        )
+                    } else {
+                        format!(
+                            "OxideBoost installing Ultra-FPS stack (Sodium/Lithium/ImmediatelyFast/FerriteCore/EntityCulling/ModernFix) & tuning configs for '{}'...",
+                            inst.name
+                        )
+                    },
                 );
                 let http = self.ctx.http.clone();
                 let paths = self.ctx.paths.clone();
@@ -1291,24 +1747,43 @@ impl OxideApp {
                 )
             }
             Message::OxideBoostStackFinished(res) => {
+                let vi = self.i18n().is_vi();
                 self.boosting_fps = false;
-                self.active_progress = None;
+                self.clear_progress();
                 match res {
                     Ok((inst, rep)) => {
                         self.reload_instances();
                         self.set_banner(
                             StatusKind::Success,
-                            format!(
-                                "OxideBoost hoàn tất cho '{}': đã cài {} mod, ghi {} config phần cứng ({} mod chưa có bản MC {}).",
-                                inst.name,
-                                rep.installed.len(),
-                                rep.configs_written.len(),
-                                rep.skipped_incompatible.len(),
-                                inst.mc_version
-                            ),
+                            if vi {
+                                format!(
+                                    "OxideBoost hoàn tất cho '{}': đã cài {} mod, ghi {} config phần cứng ({} mod chưa có bản MC {}).",
+                                    inst.name,
+                                    rep.installed.len(),
+                                    rep.configs_written.len(),
+                                    rep.skipped_incompatible.len(),
+                                    inst.mc_version
+                                )
+                            } else {
+                                format!(
+                                    "OxideBoost finished for '{}': installed {} mods, wrote {} hardware configs ({} not yet available for MC {}).",
+                                    inst.name,
+                                    rep.installed.len(),
+                                    rep.configs_written.len(),
+                                    rep.skipped_incompatible.len(),
+                                    inst.mc_version
+                                )
+                            },
                         );
                     }
-                    Err(e) => self.set_banner(StatusKind::Error, format!("OxideBoost lỗi: {e}")),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("OxideBoost lỗi: {e}")
+                        } else {
+                            format!("OxideBoost failed: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
@@ -1325,23 +1800,82 @@ impl OxideApp {
                 self.start_local_mrpack_import(PathBuf::from(raw))
             }
             Message::FileDropped(path) => {
-                let is_mrpack = path
+                let vi = self.i18n().is_vi();
+                let ext = path
                     .extension()
                     .and_then(|e| e.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("mrpack"))
-                    .unwrap_or(false);
-                if is_mrpack {
-                    self.start_local_mrpack_import(path)
-                } else {
-                    self.set_banner(
-                        StatusKind::Info,
-                        format!(
-                            "Chỉ hỗ trợ kéo-thả tệp Modpack `.mrpack` (đã nhận: {}).",
-                            path.display()
-                        ),
-                    );
-                    Task::none()
+                    .map(|e| e.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if ext == "mrpack" {
+                    return self.start_local_mrpack_import(path);
                 }
+                if (ext == "jar" || ext == "zip") && path.is_file() {
+                    let Some(inst) = self.selected_instance().cloned() else {
+                        self.set_banner(
+                            StatusKind::Error,
+                            if vi {
+                                "Hãy chọn một Instance trước khi kéo-thả tệp .jar hoặc .zip."
+                            } else {
+                                "Select an Instance first before dropping .jar or .zip files."
+                            },
+                        );
+                        return Task::none();
+                    };
+                    let kind = if ext == "jar" {
+                        ContentKind::Mod
+                    } else if self.instance_sub_tab == InstanceSubTab::Shaders {
+                        ContentKind::Shader
+                    } else {
+                        ContentKind::ResourcePack
+                    };
+                    let target_dir = inst.content_dir(&self.ctx.paths, kind);
+                    let fname = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("dropped-file")
+                        .to_string();
+                    let _ = std::fs::create_dir_all(&target_dir);
+                    match std::fs::copy(&path, target_dir.join(&fname)) {
+                        Ok(_) => {
+                            self.sync_selected_instance_fields();
+                            self.set_banner(
+                                StatusKind::Success,
+                                if vi {
+                                    format!(
+                                        "Đã thêm '{}' vào {}/ của '{}'.",
+                                        fname,
+                                        kind.folder_name(),
+                                        inst.name
+                                    )
+                                } else {
+                                    format!(
+                                        "Added '{}' into {}/ of '{}'.",
+                                        fname,
+                                        kind.folder_name(),
+                                        inst.name
+                                    )
+                                },
+                            );
+                        }
+                        Err(e) => self.set_banner(StatusKind::Error, e.to_string()),
+                    }
+                    return Task::none();
+                }
+                self.set_banner(
+                    StatusKind::Info,
+                    if vi {
+                        format!(
+                            "Hỗ trợ kéo-thả .mrpack (Modpack), .jar (Mod), và .zip (Shader/Resource Pack). Đã nhận: {}",
+                            path.display()
+                        )
+                    } else {
+                        format!(
+                            "Drag & drop supports .mrpack (Modpacks), .jar (Mods), and .zip (Shaders/Resource Packs). Got: {}",
+                            path.display()
+                        )
+                    },
+                );
+                Task::none()
             }
             Message::ExportInstanceMrpack(id) => {
                 let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
@@ -1366,12 +1900,24 @@ impl OxideApp {
                 )
             }
             Message::ExportMrpackFinished(res) => {
+                let vi = self.i18n().is_vi();
                 match res {
                     Ok(path) => self.set_banner(
                         StatusKind::Success,
-                        format!("Đã xuất Instance thành Modpack `.mrpack` tại: {path}"),
+                        if vi {
+                            format!("Đã xuất Instance thành Modpack `.mrpack` tại: {path}")
+                        } else {
+                            format!("Exported Instance to `.mrpack`: {path}")
+                        },
                     ),
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Xuất .mrpack lỗi: {e}")),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Xuất .mrpack lỗi: {e}")
+                        } else {
+                            format!("Export .mrpack failed: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
@@ -1384,11 +1930,17 @@ impl OxideApp {
                 Task::none()
             }
             Message::BoostPresetSelected(preset) => {
+                let vi = self.i18n().is_vi();
+                let lang = self.lang();
                 self.config.boost_preset = preset.key().to_string();
                 let _ = self.config.save(&self.ctx.paths.config_file());
                 self.set_banner(
                     StatusKind::Success,
-                    format!("Đã chọn chế độ OxideBoost: {preset}"),
+                    if vi {
+                        format!("Đã chọn chế độ OxideBoost: {}", preset.label(lang))
+                    } else {
+                        format!("OxideBoost preset selected: {}", preset.label(lang))
+                    },
                 );
                 Task::none()
             }
@@ -1400,10 +1952,15 @@ impl OxideApp {
 
             // Launch Minecraft + Pre-Launch / Post-Exit Rhai Hooks
             Message::LaunchInstance(id) => {
+                let vi = self.i18n().is_vi();
                 if self.busy_launch || self.running_game.is_some() {
                     self.set_banner(
                         StatusKind::Error,
-                        "Đang có tiến trình game hoặc chuẩn bị khởi chạy.",
+                        if vi {
+                            "Đang có tiến trình game hoặc chuẩn bị khởi chạy."
+                        } else {
+                            "Another game session or launch preparation is already active."
+                        },
                     );
                     return Task::none();
                 }
@@ -1414,18 +1971,33 @@ impl OxideApp {
                     self.active_tab = NavTab::Accounts;
                     self.set_banner(
                         StatusKind::Error,
-                        "Chưa có tài khoản nào! Hãy thêm tài khoản Offline hoặc đăng nhập Microsoft trước.",
+                        if vi {
+                            "Chưa có tài khoản nào! Hãy thêm tài khoản Offline trước khi chơi."
+                        } else {
+                            "No active account! Add an Offline account first to play."
+                        },
                     );
                     return Task::none();
                 };
 
                 self.busy_launch = true;
+                self.crash_diagnosis = None;
+                if self.config.auto_open_console_on_launch {
+                    self.active_tab = NavTab::Console;
+                }
                 self.set_banner(
                     StatusKind::Info,
-                    format!(
-                        "Đang chuẩn bị khởi chạy '{}' (MC {} • {})...",
-                        inst.name, inst.mc_version, inst.loader
-                    ),
+                    if vi {
+                        format!(
+                            "Đang chuẩn bị khởi chạy '{}' (MC {} • {})...",
+                            inst.name, inst.mc_version, inst.loader
+                        )
+                    } else {
+                        format!(
+                            "Preparing to launch '{}' (MC {} • {})...",
+                            inst.name, inst.mc_version, inst.loader
+                        )
+                    },
                 );
 
                 let http = self.ctx.http.clone();
@@ -1449,7 +2021,7 @@ impl OxideApp {
                         // 1. Refresh Microsoft account if expired
                         let active_acc = if account.is_microsoft() && account.is_expired() {
                             let _ = log_tx.send(GameLogEntry::system(
-                                "Token Microsoft sắp hết hạn, đang làm mới...",
+                                "Refreshing expiring Microsoft token...",
                             ));
                             refresh_microsoft_account(&http, &config.microsoft_client_id, &account)
                                 .await
@@ -1478,7 +2050,7 @@ impl OxideApp {
                                 if let Some(err) = r.error {
                                     let _ = log_tx.send(GameLogEntry::classify(
                                         "Automation",
-                                        format!("Hook '{}' lỗi: {err}", r.script_name),
+                                        format!("Hook '{}' error: {err}", r.script_name),
                                         true,
                                     ));
                                 }
@@ -1488,7 +2060,7 @@ impl OxideApp {
                         // Reload instance in case Pre-Launch script updated RAM/JVM/mods
                         let fresh_inst = InstanceManager::new(&paths).get(&inst.id).unwrap_or(inst);
 
-                        // 3. Prepare files, libraries, assets, Java & LaunchSpec
+                        // 3. Prepare files, libraries, modern+legacy natives, assets, Java & LaunchSpec
                         let mut spec = prepare_launch(
                             &http,
                             &paths,
@@ -1500,17 +2072,29 @@ impl OxideApp {
                         .await
                         .map_err(|e| e.to_string())?;
 
-                        // 3b. Apply OxideBoost Hardware-Aware FPS Runtime (Java 25 Compact Headers, AOT Cache, ZGC, GPU Threading)
-                        if fresh_inst.oxide_boost || fresh_inst.loader == ModLoader::Oxide {
+                        // 3b. Apply OxideBoost Hardware-Aware FPS Runtime & Companion Mod sync
+                        let boost_active =
+                            fresh_inst.oxide_boost || fresh_inst.loader == ModLoader::Oxide;
+                        if let Some(note) = sync_companion_mod(
+                            &spec.working_dir,
+                            fresh_inst.loader,
+                            spec.java_major,
+                            boost_active && config.auto_sync_companion_mod,
+                        ) {
+                            let _ =
+                                log_tx.send(GameLogEntry::system(format!("[OxideBoost] {note}")));
+                        }
+                        if boost_active {
                             let hw = HardwareProfile::detect();
                             let max_ram =
                                 fresh_inst.max_ram_mb.unwrap_or(config.default_max_ram_mb);
-                            let plan = build_runtime_plan(
+                            let plan = build_runtime_plan_with_options(
                                 &hw,
                                 spec.java_major,
                                 max_ram,
                                 &spec.working_dir,
                                 BoostPreset::from_key(&config.boost_preset),
+                                config.enable_aot_cache,
                             );
                             apply_plan_to_launch_spec(&mut spec, &plan);
                             for note in &plan.summary_notes {
@@ -1520,7 +2104,7 @@ impl OxideApp {
                         }
 
                         let _ = log_tx.send(GameLogEntry::system(format!(
-                            "Khởi chạy Java {}: {} | MainClass: {}",
+                            "Launching Java {}: {} | MainClass: {}",
                             spec.java_major,
                             spec.java_bin.display(),
                             spec.main_class
@@ -1547,7 +2131,7 @@ impl OxideApp {
                                 _ = kill_rx => {
                                     let _ = child.kill().await;
                                     let _ = log_tx.send(GameLogEntry::system(format!(
-                                        "Đã dừng cưỡng bức tiến trình '{}'.",
+                                        "Force-stopped game process '{}'.",
                                         inst_name
                                     )));
                                     None
@@ -1584,8 +2168,9 @@ impl OxideApp {
                 )
             }
             Message::GameLaunchReady(res) => {
+                let vi = self.i18n().is_vi();
                 self.busy_launch = false;
-                self.active_progress = None;
+                self.clear_progress();
                 match res {
                     Ok((id, name)) => {
                         if let Ok(mut inst) = InstanceManager::new(&self.ctx.paths).get(&id) {
@@ -1601,14 +2186,27 @@ impl OxideApp {
                             .collect();
                         self.set_banner(
                             StatusKind::Success,
-                            format!(
-                                "Minecraft '{name}' đã khởi chạy! Xem log chi tiết ở tab Console."
-                            ),
+                            if vi {
+                                format!(
+                                    "Minecraft '{name}' đã khởi chạy! Xem log chi tiết ở tab Console."
+                                )
+                            } else {
+                                format!(
+                                    "Minecraft '{name}' launched! View live output in the Console tab."
+                                )
+                            },
                         );
                     }
                     Err(err) => {
                         self.running_game = None;
-                        self.set_banner(StatusKind::Error, format!("Khởi chạy thất bại: {err}"));
+                        self.set_banner(
+                            StatusKind::Error,
+                            if vi {
+                                format!("Khởi chạy thất bại: {err}")
+                            } else {
+                                format!("Launch failed: {err}")
+                            },
+                        );
                     }
                 }
                 Task::none()
@@ -1626,7 +2224,11 @@ impl OxideApp {
                 code,
                 elapsed_secs,
             } => {
+                let lang = self.lang();
+                let vi = self.i18n().is_vi();
                 self.running_game = None;
+                self.clear_progress();
+                let inst_dir = self.ctx.paths.instance_dir(&instance_id);
                 if let Ok(mut inst) = InstanceManager::new(&self.ctx.paths).get(&instance_id) {
                     inst.total_playtime_secs += elapsed_secs;
                     let _ = InstanceManager::new(&self.ctx.paths).save(&inst);
@@ -1636,30 +2238,54 @@ impl OxideApp {
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "stopped".to_string());
                 if code.is_some_and(|c| c != 0) {
-                    self.crash_diagnosis = analyze_logs(&self.logs);
+                    if elapsed_secs < 15 {
+                        invalidate_aot_cache(&inst_dir);
+                    }
+                    self.crash_diagnosis = analyze_logs_localized(&self.logs, lang).or_else(|| {
+                        latest_crash_report(&inst_dir)
+                            .and_then(|p| analyze_crash_report_file(&p, lang))
+                    });
                     if let Some(diag) = &self.crash_diagnosis {
                         self.set_banner(
                             StatusKind::Error,
-                            format!(
-                                "Game thoát lỗi (mã {code_str}) — Chẩn đoán: {} ({})",
-                                diag.title, diag.suggestion
-                            ),
+                            if vi {
+                                format!(
+                                    "Game thoát lỗi (mã {code_str}) — Chẩn đoán: {} ({})",
+                                    diag.title, diag.suggestion
+                                )
+                            } else {
+                                format!(
+                                    "Game exited with error (code {code_str}) — Diagnosis: {} ({})",
+                                    diag.title, diag.suggestion
+                                )
+                            },
                         );
                     } else {
                         self.set_banner(
                             StatusKind::Error,
-                            format!(
-                                "Game thoát bất thường (mã: {code_str}). Xem tab Console Log để kiểm tra."
-                            ),
+                            if vi {
+                                format!(
+                                    "Game thoát bất thường (mã: {code_str}). Xem tab Console để kiểm tra."
+                                )
+                            } else {
+                                format!(
+                                    "Game exited unexpectedly (code: {code_str}). Check the Console tab for details."
+                                )
+                            },
                         );
                     }
                 } else {
                     self.set_banner(
                         StatusKind::Info,
-                        format!(
-                            "Game đã thoát (mã: {code_str}, thời gian chơi: {} giây).",
-                            elapsed_secs
-                        ),
+                        if vi {
+                            format!(
+                                "Game đã thoát (mã: {code_str}, thời gian chơi: {elapsed_secs} giây)."
+                            )
+                        } else {
+                            format!(
+                                "Game exited cleanly (code: {code_str}, session: {elapsed_secs}s)."
+                            )
+                        },
                     );
                 }
                 Task::none()
@@ -1669,6 +2295,8 @@ impl OxideApp {
             Message::ModrinthTypeChanged(t) => {
                 self.modrinth_type = t;
                 self.modrinth_offset = 0;
+                self.inspecting_project = None;
+                self.inspecting_versions.clear();
                 self.trigger_modrinth_search()
             }
             Message::ModrinthQueryChanged(q) => {
@@ -1677,6 +2305,11 @@ impl OxideApp {
             }
             Message::ModrinthSortChanged(s) => {
                 self.modrinth_sort = s;
+                self.modrinth_offset = 0;
+                self.trigger_modrinth_search()
+            }
+            Message::ModrinthCategoryChanged(cat) => {
+                self.modrinth_category = cat;
                 self.modrinth_offset = 0;
                 self.trigger_modrinth_search()
             }
@@ -1701,6 +2334,7 @@ impl OxideApp {
                 Task::none()
             }
             Message::ModrinthSearchResult(res) => {
+                let vi = self.i18n().is_vi();
                 self.modrinth_loading = false;
                 match res {
                     Ok((hits, total)) => {
@@ -1722,12 +2356,130 @@ impl OxideApp {
                         return Task::batch(tasks);
                     }
                     Err(e) => {
-                        self.set_banner(StatusKind::Error, format!("Tìm Modrinth lỗi: {e}"));
+                        self.set_banner(
+                            StatusKind::Error,
+                            if vi {
+                                format!("Tìm Modrinth lỗi: {e}")
+                            } else {
+                                format!("Modrinth search failed: {e}")
+                            },
+                        );
                     }
                 }
                 Task::none()
             }
+            Message::InspectModrinthVersions(hit) => {
+                let project_id = hit.project_id.clone();
+                self.inspecting_project = Some(hit);
+                self.inspecting_versions.clear();
+                self.loading_versions = true;
+                let http = self.ctx.http.clone();
+                let (mc_ver, loader) = if self.modrinth_filter_instance {
+                    if let Some(inst) = self.selected_instance() {
+                        (
+                            Some(inst.mc_version.clone()),
+                            if self.modrinth_type == ProjectType::Mod {
+                                Some(inst.loader)
+                            } else {
+                                None
+                            },
+                        )
+                    } else {
+                        (None, None)
+                    }
+                } else {
+                    (None, None)
+                };
+                Task::perform(
+                    async move {
+                        get_project_versions(&http, &project_id, mc_ver.as_deref(), loader)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ModrinthVersionsLoaded,
+                )
+            }
+            Message::ModrinthVersionsLoaded(res) => {
+                self.loading_versions = false;
+                match res {
+                    Ok(vers) => self.inspecting_versions = vers,
+                    Err(e) => self.set_banner(StatusKind::Error, e),
+                }
+                Task::none()
+            }
+            Message::CloseVersionInspector => {
+                self.inspecting_project = None;
+                self.inspecting_versions.clear();
+                self.loading_versions = false;
+                Task::none()
+            }
+            Message::InstallSpecificModrinthVersion {
+                project_id,
+                title,
+                version_id,
+            } => {
+                let vi = self.i18n().is_vi();
+                if self.installing_projects.contains(&project_id) {
+                    return Task::none();
+                }
+                let Some(mut inst) = self.selected_instance().cloned() else {
+                    self.active_tab = NavTab::Instances;
+                    self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            "Hãy tạo hoặc chọn một Instance trước khi cài Mod/Shader/Resource Pack."
+                        } else {
+                            "Create or select an Instance before installing content."
+                        },
+                    );
+                    return Task::none();
+                };
+                let kind = self
+                    .modrinth_type
+                    .content_kind()
+                    .unwrap_or(ContentKind::Mod);
+                self.installing_projects.insert(project_id.clone());
+                self.set_banner(
+                    StatusKind::Info,
+                    if vi {
+                        format!(
+                            "Đang cài phiên bản đã chọn của '{title}' vào '{}'...",
+                            inst.name
+                        )
+                    } else {
+                        format!(
+                            "Installing selected version of '{title}' into '{}'...",
+                            inst.name
+                        )
+                    },
+                );
+                let http = self.ctx.http.clone();
+                let paths = self.ctx.paths.clone();
+                let progress_tx = self.progress_tx.clone();
+                Task::perform(
+                    async move {
+                        let res = install_project_with_deps(
+                            &http,
+                            &paths,
+                            &mut inst,
+                            &project_id,
+                            Some(&version_id),
+                            kind,
+                            Some(progress_tx),
+                        )
+                        .await
+                        .map(|rep| (inst, rep))
+                        .map_err(|e| e.to_string());
+                        Message::ModrinthInstallFinished {
+                            project_id,
+                            result: res,
+                        }
+                    },
+                    |m| m,
+                )
+            }
             Message::ModrinthInstallHit(hit) => {
+                let vi = self.i18n().is_vi();
                 if self.installing_projects.contains(&hit.project_id) {
                     return Task::none();
                 }
@@ -1742,7 +2494,11 @@ impl OxideApp {
                     let title = hit.title.clone();
                     self.set_banner(
                         StatusKind::Info,
-                        format!("Đang tải và tạo Instance từ Modpack '{title}'..."),
+                        if vi {
+                            format!("Đang tải và tạo Instance từ Modpack '{title}'...")
+                        } else {
+                            format!("Downloading & creating Instance from Modpack '{title}'...")
+                        },
                     );
                     return Task::perform(
                         async move {
@@ -1769,7 +2525,11 @@ impl OxideApp {
                     self.active_tab = NavTab::Instances;
                     self.set_banner(
                         StatusKind::Error,
-                        "Hãy tạo hoặc chọn một Instance trước khi cài Mod/Shader/Resource Pack.",
+                        if vi {
+                            "Hãy tạo hoặc chọn một Instance trước khi cài Mod/Shader/Resource Pack."
+                        } else {
+                            "Create or select an Instance before installing Mods, Shaders, or Resource Packs."
+                        },
                     );
                     return Task::none();
                 };
@@ -1781,10 +2541,17 @@ impl OxideApp {
                 self.installing_projects.insert(project_id.clone());
                 self.set_banner(
                     StatusKind::Info,
-                    format!(
-                        "Đang cài '{}' (+ thư viện phụ thuộc) vào '{}'...",
-                        hit.title, inst.name
-                    ),
+                    if vi {
+                        format!(
+                            "Đang cài '{}' (+ thư viện phụ thuộc) vào '{}'...",
+                            hit.title, inst.name
+                        )
+                    } else {
+                        format!(
+                            "Installing '{}' (+ dependencies) into '{}'...",
+                            hit.title, inst.name
+                        )
+                    },
                 );
 
                 Task::perform(
@@ -1810,16 +2577,30 @@ impl OxideApp {
                 )
             }
             Message::ModrinthInstallFinished { project_id, result } => {
+                let vi = self.i18n().is_vi();
                 self.installing_projects.remove(&project_id);
-                self.active_progress = None;
+                if !self.has_active_progress_task() {
+                    self.clear_progress();
+                }
                 match result {
                     Ok((inst, rep)) => {
                         self.reload_instances();
                         let summary = if rep.installed.is_empty() {
-                            format!("Đã cài sẵn trên '{}'.", inst.name)
-                        } else {
+                            if vi {
+                                format!("Đã cài sẵn trên '{}'.", inst.name)
+                            } else {
+                                format!("Already installed in '{}'.", inst.name)
+                            }
+                        } else if vi {
                             format!(
                                 "Đã cài {} mục vào '{}': {}",
+                                rep.installed.len(),
+                                inst.name,
+                                rep.installed.join(", ")
+                            )
+                        } else {
+                            format!(
+                                "Installed {} item(s) into '{}': {}",
                                 rep.installed.len(),
                                 inst.name,
                                 rep.installed.join(", ")
@@ -1851,13 +2632,23 @@ impl OxideApp {
                             });
                         }
                     }
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Cài đặt thất bại: {e}")),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Cài đặt thất bại: {e}")
+                        } else {
+                            format!("Install failed: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
             Message::ModrinthModpackFinished { project_id, result } => {
+                let vi = self.i18n().is_vi();
                 self.installing_projects.remove(&project_id);
-                self.active_progress = None;
+                if !self.has_active_progress_task() {
+                    self.clear_progress();
+                }
                 match result {
                     Ok(inst) => {
                         self.selected_instance_id = Some(inst.id.clone());
@@ -1865,15 +2656,27 @@ impl OxideApp {
                         self.active_tab = NavTab::Instances;
                         self.set_banner(
                             StatusKind::Success,
-                            format!(
-                                "Đã cài xong Modpack '{}' (MC {} • {})! Bấm Chơi ngay để trải nghiệm.",
-                                inst.name, inst.mc_version, inst.loader
-                            ),
+                            if vi {
+                                format!(
+                                    "Đã cài xong Modpack '{}' (MC {} • {})! Bấm Khởi chạy để chơi ngay.",
+                                    inst.name, inst.mc_version, inst.loader
+                                )
+                            } else {
+                                format!(
+                                    "Installed Modpack '{}' (MC {} • {})! Click Launch to play.",
+                                    inst.name, inst.mc_version, inst.loader
+                                )
+                            },
                         );
                     }
-                    Err(e) => {
-                        self.set_banner(StatusKind::Error, format!("Cài Modpack thất bại: {e}"))
-                    }
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Cài Modpack thất bại: {e}")
+                        } else {
+                            format!("Modpack install failed: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
@@ -1887,11 +2690,12 @@ impl OxideApp {
                 Task::none()
             }
             Message::NewScript => {
+                let i18n = self.i18n();
                 let s = AutomationScript::new(
-                    "Kịch bản mới",
-                    "Kịch bản tự động hóa tùy chỉnh",
+                    i18n.t("New Script", "Kịch bản mới"),
+                    i18n.t("Custom automation script", "Kịch bản tự động hóa tùy chỉnh"),
                     ScriptHook::Manual,
-                    "// Rhai Script - API có sẵn: mc.log, mc.backup_worlds, mc.install_mod, mc.update_mods, mc.set_ram, mc.write_option\nmc.log(\"Xin chào từ \" + INSTANCE_NAME);\n",
+                    "// Rhai Script - Available API: mc.log, mc.backup_worlds, mc.install_mod, mc.update_mods, mc.set_ram, mc.write_option\nmc.log(\"Hello from \" + INSTANCE_NAME);\n",
                 );
                 let id = s.id.clone();
                 self.script_editor_content = text_editor::Content::with_text(&s.code);
@@ -1901,6 +2705,7 @@ impl OxideApp {
                 Task::none()
             }
             Message::ImportTemplate(idx) => {
+                let vi = self.i18n().is_vi();
                 if let Some(tpl) = self.templates.get(idx).cloned() {
                     let mut copy = tpl;
                     copy.id = uuid::Uuid::new_v4().to_string();
@@ -1912,7 +2717,11 @@ impl OxideApp {
                     let _ = self.script_store.save(&self.ctx.paths);
                     self.set_banner(
                         StatusKind::Success,
-                        format!("Đã thêm mẫu kịch bản '{}'", copy.name),
+                        if vi {
+                            format!("Đã thêm mẫu kịch bản '{}'", copy.name)
+                        } else {
+                            format!("Added template script '{}'", copy.name)
+                        },
                     );
                 }
                 Task::none()
@@ -1943,7 +2752,7 @@ impl OxideApp {
                 Task::none()
             }
             Message::ScriptTargetSelected(label) => {
-                let target_id = if label == "Tất cả Instance" {
+                let target_id = if label == "All Instances" || label == "Tất cả Instance" {
                     None
                 } else {
                     self.instances
@@ -1965,17 +2774,33 @@ impl OxideApp {
                 Task::none()
             }
             Message::SaveCurrentScript => {
+                let vi = self.i18n().is_vi();
                 let text_now = self.script_editor_content.text();
                 if let Some(s) = self.selected_script_mut() {
                     s.code = text_now;
                 }
                 match self.script_store.save(&self.ctx.paths) {
-                    Ok(()) => self.set_banner(StatusKind::Success, "Đã lưu kịch bản Rhai!"),
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Lưu kịch bản lỗi: {e}")),
+                    Ok(()) => self.set_banner(
+                        StatusKind::Success,
+                        if vi {
+                            "Đã lưu kịch bản Rhai!"
+                        } else {
+                            "Rhai script saved!"
+                        },
+                    ),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Lưu kịch bản lỗi: {e}")
+                        } else {
+                            format!("Failed to save script: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
             Message::DeleteCurrentScript => {
+                let vi = self.i18n().is_vi();
                 if let Some(id) = self.selected_script_id.take() {
                     self.script_store.remove(&id);
                     let _ = self.script_store.save(&self.ctx.paths);
@@ -1986,7 +2811,14 @@ impl OxideApp {
                         .map(|s| s.code.as_str())
                         .unwrap_or("");
                     self.script_editor_content = text_editor::Content::with_text(next_code);
-                    self.set_banner(StatusKind::Info, "Đã xóa kịch bản.");
+                    self.set_banner(
+                        StatusKind::Info,
+                        if vi {
+                            "Đã xóa kịch bản."
+                        } else {
+                            "Script deleted."
+                        },
+                    );
                 }
                 Task::none()
             }
@@ -2018,6 +2850,7 @@ impl OxideApp {
                 )
             }
             Message::ScriptExecuted(res) => {
+                let vi = self.i18n().is_vi();
                 self.script_running = false;
                 if res.instance_modified {
                     self.reload_instances();
@@ -2031,19 +2864,34 @@ impl OxideApp {
                 if res.success {
                     self.set_banner(
                         StatusKind::Success,
-                        format!(
-                            "Chạy '{}' thành công ({} ms).",
-                            res.script_name, res.duration_ms
-                        ),
+                        if vi {
+                            format!(
+                                "Chạy '{}' thành công ({} ms).",
+                                res.script_name, res.duration_ms
+                            )
+                        } else {
+                            format!(
+                                "Script '{}' succeeded ({} ms).",
+                                res.script_name, res.duration_ms
+                            )
+                        },
                     );
                 } else {
                     self.set_banner(
                         StatusKind::Error,
-                        format!(
-                            "Kịch bản '{}' lỗi: {}",
-                            res.script_name,
-                            res.error.as_deref().unwrap_or("unknown")
-                        ),
+                        if vi {
+                            format!(
+                                "Kịch bản '{}' lỗi: {}",
+                                res.script_name,
+                                res.error.as_deref().unwrap_or("unknown")
+                            )
+                        } else {
+                            format!(
+                                "Script '{}' failed: {}",
+                                res.script_name,
+                                res.error.as_deref().unwrap_or("unknown")
+                            )
+                        },
                     );
                 }
                 self.last_script_result = Some(res);
@@ -2130,6 +2978,7 @@ impl OxideApp {
                 Task::none()
             }
             Message::CompileVisualToCode => {
+                let vi = self.i18n().is_vi();
                 let compiled = self
                     .selected_script()
                     .map(|s| compile_visual_actions_to_rhai(&s.visual_actions));
@@ -2141,7 +2990,11 @@ impl OxideApp {
                     let _ = self.script_store.save(&self.ctx.paths);
                     self.set_banner(
                         StatusKind::Success,
-                        "Đã sinh mã Rhai từ các bước trực quan và lưu lại!",
+                        if vi {
+                            "Đã sinh mã Rhai từ các bước trực quan và lưu lại!"
+                        } else {
+                            "Generated Rhai code from visual steps and saved!"
+                        },
                     );
                 }
                 Task::none()
@@ -2153,6 +3006,7 @@ impl OxideApp {
                 Task::none()
             }
             Message::AddOfflineAccount => {
+                let vi = self.i18n().is_vi();
                 match Account::new_offline(&self.offline_username_input) {
                     Ok(acc) => {
                         let name = acc.username.clone();
@@ -2161,7 +3015,11 @@ impl OxideApp {
                         self.offline_username_input.clear();
                         self.set_banner(
                             StatusKind::Success,
-                            format!("Đã thêm và kích hoạt tài khoản Offline '{name}'."),
+                            if vi {
+                                format!("Đã thêm và kích hoạt tài khoản Offline '{name}'.")
+                            } else {
+                                format!("Added and activated Offline account '{name}'.")
+                            },
                         );
                         return self.enqueue_account_avatar_tasks();
                     }
@@ -2217,13 +3075,18 @@ impl OxideApp {
                 match res {
                     Ok(DevicePollStatus::Pending) | Ok(DevicePollStatus::SlowDown) => {}
                     Ok(DevicePollStatus::Completed(acc)) => {
+                        let vi = self.i18n().is_vi();
                         let name = acc.username.clone();
                         self.ms_device_flow = None;
                         self.accounts.add_or_update(acc);
                         let _ = self.accounts.save(&self.ctx.paths.accounts_file());
                         self.set_banner(
                             StatusKind::Success,
-                            format!("Đăng nhập Microsoft thành công: {name}!"),
+                            if vi {
+                                format!("Đăng nhập Microsoft thành công: {name}!")
+                            } else {
+                                format!("Signed in to Microsoft: {name}!")
+                            },
                         );
                     }
                     Err(e) => {
@@ -2247,9 +3110,17 @@ impl OxideApp {
                 Task::none()
             }
             Message::RemoveAccount(id) => {
+                let vi = self.i18n().is_vi();
                 self.accounts.remove(&id);
                 let _ = self.accounts.save(&self.ctx.paths.accounts_file());
-                self.set_banner(StatusKind::Info, "Đã xóa tài khoản.");
+                self.set_banner(
+                    StatusKind::Info,
+                    if vi {
+                        "Đã xóa tài khoản."
+                    } else {
+                        "Account removed."
+                    },
+                );
                 Task::none()
             }
             Message::RefreshMicrosoftAccount(id) => {
@@ -2268,6 +3139,7 @@ impl OxideApp {
                 )
             }
             Message::AccountRefreshed(res) => {
+                let vi = self.i18n().is_vi();
                 match res {
                     Ok(acc) => {
                         let name = acc.username.clone();
@@ -2275,7 +3147,11 @@ impl OxideApp {
                         let _ = self.accounts.save(&self.ctx.paths.accounts_file());
                         self.set_banner(
                             StatusKind::Success,
-                            format!("Đã làm mới phiên đăng nhập {name}."),
+                            if vi {
+                                format!("Đã làm mới phiên đăng nhập {name}.")
+                            } else {
+                                format!("Refreshed session for {name}.")
+                            },
                         );
                     }
                     Err(e) => self.set_banner(StatusKind::Error, e),
@@ -2293,19 +3169,91 @@ impl OxideApp {
                 Task::none()
             }
             Message::AnalyzeCrashNow => {
-                self.crash_diagnosis = analyze_logs(&self.logs);
+                let lang = self.lang();
+                let vi = self.i18n().is_vi();
+                let inst_dir = self
+                    .selected_instance()
+                    .map(|i| i.game_dir(&self.ctx.paths));
+                self.crash_diagnosis = analyze_logs_localized(&self.logs, lang).or_else(|| {
+                    inst_dir
+                        .as_deref()
+                        .and_then(latest_crash_report)
+                        .and_then(|p| analyze_crash_report_file(&p, lang))
+                });
                 if let Some(diag) = &self.crash_diagnosis {
                     self.set_banner(
                         StatusKind::Error,
-                        format!("Phát hiện lỗi: {} — {}", diag.title, diag.suggestion),
+                        if vi {
+                            format!("Phát hiện lỗi: {} — {}", diag.title, diag.suggestion)
+                        } else {
+                            format!("Crash detected: {} — {}", diag.title, diag.suggestion)
+                        },
                     );
                 } else {
                     self.set_banner(
                         StatusKind::Success,
-                        "Không phát hiện dấu hiệu crash phổ biến nào trong log hiện tại.",
+                        if vi {
+                            "Không phát hiện dấu hiệu crash phổ biến nào trong log hiện tại."
+                        } else {
+                            "No common crash signatures detected in current logs."
+                        },
                     );
                 }
                 Task::none()
+            }
+            Message::OpenLatestCrashReport => {
+                let vi = self.i18n().is_vi();
+                let found = self
+                    .selected_instance()
+                    .map(|i| i.game_dir(&self.ctx.paths))
+                    .and_then(|d| latest_crash_report(&d));
+                if let Some(path) = found {
+                    let _ = open::that(&path);
+                    self.set_banner(
+                        StatusKind::Info,
+                        if vi {
+                            format!("Đã mở crash report: {}", path.display())
+                        } else {
+                            format!("Opened crash report: {}", path.display())
+                        },
+                    );
+                } else {
+                    self.set_banner(
+                        StatusKind::Info,
+                        if vi {
+                            "Không tìm thấy tệp crash-reports/*.txt nào cho Instance đang chọn."
+                        } else {
+                            "No crash-reports/*.txt found for the selected Instance."
+                        },
+                    );
+                }
+                Task::none()
+            }
+            Message::CopyConsoleLogs => {
+                let vi = self.i18n().is_vi();
+                let text_blob = self
+                    .logs
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            "[{}] [{}] {}",
+                            e.timestamp.format("%H:%M:%S"),
+                            e.source,
+                            e.message
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let count = self.logs.len();
+                self.set_banner(
+                    StatusKind::Success,
+                    if vi {
+                        format!("Đã sao chép {count} dòng log vào clipboard.")
+                    } else {
+                        format!("Copied {count} log lines to clipboard.")
+                    },
+                );
+                iced::clipboard::write(text_blob)
             }
             Message::ClearConsole => {
                 self.logs.clear();
@@ -2314,6 +3262,21 @@ impl OxideApp {
             }
 
             // Settings & Java
+            Message::LanguageSelected(lang) => {
+                self.config.language = lang;
+                let _ = self.config.save(&self.ctx.paths.config_file());
+                if self.crash_diagnosis.is_some() {
+                    self.crash_diagnosis = analyze_logs_localized(&self.logs, lang);
+                }
+                self.set_banner(
+                    StatusKind::Success,
+                    match lang {
+                        Language::En => "Language switched to English.",
+                        Language::Vi => "Đã chuyển ngôn ngữ sang Tiếng Việt.",
+                    },
+                );
+                Task::none()
+            }
             Message::ToggleThemeMode => {
                 self.config.theme = match self.config.theme {
                     ThemeMode::Dark => ThemeMode::Light,
@@ -2345,6 +3308,31 @@ impl OxideApp {
                 self.config.auto_download_java = v;
                 Task::none()
             }
+            Message::CustomJavaPathChanged(v) => {
+                self.custom_java_input = v.clone();
+                let trimmed = v.trim();
+                self.config.custom_java_path = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(trimmed))
+                };
+                Task::none()
+            }
+            Message::AutoOpenConsoleToggled(v) => {
+                self.config.auto_open_console_on_launch = v;
+                let _ = self.config.save(&self.ctx.paths.config_file());
+                Task::none()
+            }
+            Message::EnableAotCacheToggled(v) => {
+                self.config.enable_aot_cache = v;
+                let _ = self.config.save(&self.ctx.paths.config_file());
+                Task::none()
+            }
+            Message::AutoSyncCompanionToggled(v) => {
+                self.config.auto_sync_companion_mod = v;
+                let _ = self.config.save(&self.ctx.paths.config_file());
+                Task::none()
+            }
             Message::AutoCheckUpdatesToggled(v) => {
                 self.config.auto_check_updates = v;
                 let _ = self.config.save(&self.ctx.paths.config_file());
@@ -2362,6 +3350,7 @@ impl OxideApp {
                 )
             }
             Message::UpdateCheckFinished(res) => {
+                let vi = self.i18n().is_vi();
                 let was_manual = self.checking_updates;
                 self.checking_updates = false;
                 match res {
@@ -2371,7 +3360,11 @@ impl OxideApp {
                         if was_manual {
                             self.set_banner(
                                 StatusKind::Info,
-                                format!("Có bản cập nhật mới: v{ver}."),
+                                if vi {
+                                    format!("Có bản cập nhật mới: v{ver}.")
+                                } else {
+                                    format!("New update available: v{ver}.")
+                                },
                             );
                         }
                     }
@@ -2380,10 +3373,17 @@ impl OxideApp {
                         if was_manual {
                             self.set_banner(
                                 StatusKind::Success,
-                                format!(
-                                    "Bạn đang dùng phiên bản mới nhất (v{}).",
-                                    oxidemc_core::APP_VERSION
-                                ),
+                                if vi {
+                                    format!(
+                                        "Bạn đang dùng phiên bản mới nhất (v{}).",
+                                        oxidemc_core::APP_VERSION
+                                    )
+                                } else {
+                                    format!(
+                                        "You are on the latest version (v{}).",
+                                        oxidemc_core::APP_VERSION
+                                    )
+                                },
                             );
                         }
                     }
@@ -2391,7 +3391,11 @@ impl OxideApp {
                         if was_manual {
                             self.set_banner(
                                 StatusKind::Error,
-                                format!("Kiểm tra cập nhật thất bại: {e}"),
+                                if vi {
+                                    format!("Kiểm tra cập nhật thất bại: {e}")
+                                } else {
+                                    format!("Update check failed: {e}")
+                                },
                             );
                         }
                     }
@@ -2399,6 +3403,7 @@ impl OxideApp {
                 Task::none()
             }
             Message::DownloadAndInstallUpdate => {
+                let vi = self.i18n().is_vi();
                 if self.updating_app {
                     return Task::none();
                 }
@@ -2408,7 +3413,11 @@ impl OxideApp {
                 self.updating_app = true;
                 self.set_banner(
                     StatusKind::Info,
-                    format!("Đang tải bộ cài đặt OxideMC v{}...", info.latest_version),
+                    if vi {
+                        format!("Đang tải bộ cài đặt OxideMC v{}...", info.latest_version)
+                    } else {
+                        format!("Downloading OxideMC v{} installer...", info.latest_version)
+                    },
                 );
                 let http = self.ctx.http.clone();
                 let cache_dir = self.ctx.paths.cache_dir();
@@ -2425,11 +3434,19 @@ impl OxideApp {
                 )
             }
             Message::UpdateInstallFinished(res) => {
+                let vi = self.i18n().is_vi();
                 self.updating_app = false;
-                self.active_progress = None;
+                self.clear_progress();
                 match res {
                     Ok(msg) => self.set_banner(StatusKind::Success, msg),
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Cập nhật thất bại: {e}")),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Cập nhật thất bại: {e}")
+                        } else {
+                            format!("Update failed: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
@@ -2437,41 +3454,64 @@ impl OxideApp {
                 self.config.run_automation_hooks = v;
                 Task::none()
             }
-            Message::MsClientIdChanged(v) => {
-                self.config.microsoft_client_id = v;
-                Task::none()
-            }
             Message::SaveGlobalSettings => {
+                let vi = self.i18n().is_vi();
                 match self.config.save(&self.ctx.paths.config_file()) {
-                    Ok(()) => self.set_banner(StatusKind::Success, "Đã lưu cài đặt chung!"),
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Lưu cài đặt lỗi: {e}")),
+                    Ok(()) => self.set_banner(
+                        StatusKind::Success,
+                        if vi {
+                            "Đã lưu cài đặt chung!"
+                        } else {
+                            "Settings saved!"
+                        },
+                    ),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Lưu cài đặt lỗi: {e}")
+                        } else {
+                            format!("Failed to save settings: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
             Message::RefreshJavaRuntimes => {
+                let vi = self.i18n().is_vi();
                 self.java_runtimes = discover_java_runtimes(&self.ctx.paths.runtimes_dir());
                 self.java_health = self
                     .java_runtimes
                     .iter()
                     .map(|r| audit_runtime_dependencies(&r.path))
                     .collect();
+                self.native_bridge_path = locate_native_bridge_lib();
+                self.companion_mod_path = locate_companion_mod_jar();
                 self.set_banner(
                     StatusKind::Info,
-                    format!(
-                        "Tìm thấy {} phiên bản Java Runtime.",
-                        self.java_runtimes.len()
-                    ),
+                    if vi {
+                        format!(
+                            "Tìm thấy {} phiên bản Java Runtime.",
+                            self.java_runtimes.len()
+                        )
+                    } else {
+                        format!("Detected {} Java Runtime(s).", self.java_runtimes.len())
+                    },
                 );
                 Task::none()
             }
             Message::DownloadJavaRuntime(major) => {
+                let vi = self.i18n().is_vi();
                 if self.downloading_java.is_some() {
                     return Task::none();
                 }
                 self.downloading_java = Some(major);
                 self.set_banner(
                     StatusKind::Info,
-                    format!("Đang tải Adoptium Temurin Java {major} JRE..."),
+                    if vi {
+                        format!("Đang tải Adoptium Temurin Java {major} JRE...")
+                    } else {
+                        format!("Downloading Adoptium Temurin Java {major} JRE...")
+                    },
                 );
                 let http = self.ctx.http.clone();
                 let runtimes_dir = self.ctx.paths.runtimes_dir();
@@ -2486,8 +3526,9 @@ impl OxideApp {
                 )
             }
             Message::JavaDownloadFinished(res) => {
+                let vi = self.i18n().is_vi();
                 self.downloading_java = None;
-                self.active_progress = None;
+                self.clear_progress();
                 match res {
                     Ok(rt) => {
                         self.java_runtimes = discover_java_runtimes(&self.ctx.paths.runtimes_dir());
@@ -2498,15 +3539,31 @@ impl OxideApp {
                             .collect();
                         self.set_banner(
                             StatusKind::Success,
-                            format!(
-                                "Đã cài xong Java {} ({}) tại {}",
-                                rt.major_version,
-                                rt.full_version,
-                                rt.path.display()
-                            ),
+                            if vi {
+                                format!(
+                                    "Đã cài xong Java {} ({}) tại {}",
+                                    rt.major_version,
+                                    rt.full_version,
+                                    rt.path.display()
+                                )
+                            } else {
+                                format!(
+                                    "Installed Java {} ({}) at {}",
+                                    rt.major_version,
+                                    rt.full_version,
+                                    rt.path.display()
+                                )
+                            },
                         );
                     }
-                    Err(e) => self.set_banner(StatusKind::Error, format!("Tải Java lỗi: {e}")),
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Tải Java lỗi: {e}")
+                        } else {
+                            format!("Java install failed: {e}")
+                        },
+                    ),
                 }
                 Task::none()
             }
@@ -2528,7 +3585,7 @@ impl OxideApp {
                 self.benchmark_running = false;
                 self.set_banner(
                     StatusKind::Success,
-                    format!("Benchmark CPU: {}", rep.summary_line()),
+                    format!("CPU Benchmark: {}", rep.summary_line()),
                 );
                 self.last_benchmark = Some(rep);
                 Task::none()
@@ -2542,6 +3599,7 @@ impl OxideApp {
 
     pub fn view(&self) -> Element<'_, Message> {
         let p = self.palette();
+        let i18n = self.i18n();
         let sidebar = views::sidebar::view(self, p);
 
         let page_content: Element<'_, Message> = match self.active_tab {
@@ -2561,22 +3619,29 @@ impl OxideApp {
         if let Some(upd) = &self.available_update {
             let update_bar = container(
                 row![
-                    text(format!(
-                        "Phiên bản mới v{} đã sẵn sàng (hiện tại v{})",
-                        upd.latest_version, upd.current_version
-                    ))
+                    text(if i18n.is_vi() {
+                        format!(
+                            "Phiên bản mới v{} đã sẵn sàng (hiện tại v{})",
+                            upd.latest_version, upd.current_version
+                        )
+                    } else {
+                        format!(
+                            "New version v{} is available (current v{})",
+                            upd.latest_version, upd.current_version
+                        )
+                    })
                     .size(13)
                     .color(p.text)
                     .width(Length::Fill),
-                    iced::widget::button(text("Chi tiết").size(12))
+                    iced::widget::button(text(i18n.t("Release Notes", "Chi tiết")).size(12))
                         .padding([5, 10])
                         .style(crate::theme::secondary_button(p))
                         .on_press(Message::OpenUrl(upd.release_url.clone())),
                     iced::widget::button(
                         text(if self.updating_app {
-                            "Đang tải..."
+                            i18n.t("Downloading...", "Đang tải...")
                         } else {
-                            "Cập nhật ngay"
+                            i18n.t("Update Now", "Cập nhật ngay")
                         })
                         .size(12)
                     )
@@ -2609,7 +3674,7 @@ impl OxideApp {
             let banner_bar = container(
                 row![
                     text(&banner.text).size(13).color(fg).width(Length::Fill),
-                    iced::widget::button(text("Đóng").size(12))
+                    iced::widget::button(text(i18n.t("Dismiss", "Đóng")).size(12))
                         .on_press(Message::DismissBanner)
                         .style(crate::theme::secondary_button(p))
                         .padding([4, 10]),

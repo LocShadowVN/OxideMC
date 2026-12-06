@@ -16,8 +16,8 @@ pub fn builtin_templates() -> Vec<AutomationScript> {
         world_name: String::new(),
     }];
     let mut auto_backup = AutomationScript::new(
-        "Auto Backup World (Pre-Launch)",
-        "Tự động nén thư mục saves/ thành file ZIP trước khi mở game để tránh mất map khi lỗi mod.",
+        "Auto Backup Worlds (Pre-Launch)",
+        "Automatically compress saves/ into a timestamped ZIP before launching to prevent world loss.",
         ScriptHook::PreLaunch,
         compile_visual_actions_to_rhai(&backup_actions),
     );
@@ -26,63 +26,63 @@ pub fn builtin_templates() -> Vec<AutomationScript> {
     let update_actions = vec![VisualAction::UpdateAllMods];
     let mut auto_update = AutomationScript::new(
         "Auto Update Modrinth Mods",
-        "Tự động kiểm tra và tải phiên bản mới nhất của tất cả mod Modrinth tương thích.",
+        "Check and download the latest compatible versions of all tracked Modrinth mods.",
         ScriptHook::Manual,
         compile_visual_actions_to_rhai(&update_actions),
     );
     auto_update.visual_actions = update_actions;
 
     let fps_pack = AutomationScript::new(
-        "Cài bộ tối ưu FPS (Oxide / Fabric)",
-        "Cài đặt Sodium, Lithium, ImmediatelyFast, FerriteCore, EntityCulling và cấu hình JVM mượt mà không ảnh hưởng gameplay.",
+        "Install Ultra-FPS Stack (Oxide / Fabric)",
+        "Install Sodium, Lithium, ImmediatelyFast, FerriteCore, EntityCulling and tune RAM with zero gameplay changes.",
         ScriptHook::Manual,
-        r#"// Bộ tăng FPS siêu nhẹ cho Oxide / Fabric (không đổi gameplay gốc)
-mc.log("Kiểm tra loader: " + LOADER + " | MC " + MC_VERSION);
+        r#"// Lightweight zero-gameplay-impact FPS pack for Oxide / Fabric
+mc.log("Checking loader: " + LOADER + " | MC " + MC_VERSION);
 
 if LOADER != "Fabric" && LOADER != "Oxide (Ultra-FPS)" {
-    mc.log("Cảnh báo: Kịch bản này dành cho instance Oxide hoặc Fabric!");
+    mc.log("Warning: This script targets Oxide or Fabric instances.");
 } else {
     let mods = ["sodium", "lithium", "immediatelyfast", "ferrite-core", "entityculling"];
     for slug in mods {
-        mc.log("Đang cài mod tối ưu: " + slug);
+        mc.log("Installing FPS mod: " + slug);
         mc.install_mod(slug);
     }
     mc.set_ram(2048, 4096);
-    mc.log("Đã tối ưu hóa hoàn tất cho " + INSTANCE_NAME + "!");
+    mc.log("FPS optimization finished for " + INSTANCE_NAME + "!");
 }
 "#,
     );
 
     let options_sync = AutomationScript::new(
-        "Cấu hình options.txt tự động",
-        "Đặt sẵn renderDistance, maxFps và fullbright/gamma mỗi khi khởi chạy game.",
+        "Auto-Configure options.txt",
+        "Enforce renderDistance, maxFps, vsync, and narrator settings before every launch.",
         ScriptHook::PreLaunch,
-        r#"// Chuẩn hóa options.txt trước khi mở Minecraft
+        r#"// Standardize options.txt before launching Minecraft
 mc.write_option("options.txt", "maxFps", "260");
 mc.write_option("options.txt", "renderDistance", "12");
 mc.write_option("options.txt", "enableVsync", "false");
 mc.write_option("options.txt", "narrator", "0");
-mc.log("Đã áp dụng cấu hình options.txt cho " + INSTANCE_NAME);
+mc.log("Applied options.txt defaults for " + INSTANCE_NAME);
 "#,
     );
 
     let server_sync = AutomationScript::new(
-        "Đồng bộ Mod từ JSON Server Manifest",
-        "Tải danh sách slug mod từ URL JSON (ví dụ server bạn bè) và tự cài các mod còn thiếu.",
+        "Sync Mods from JSON Server Manifest",
+        "Fetch a list of Modrinth mod slugs from a JSON URL (e.g. friends' server) and install missing mods.",
         ScriptHook::Manual,
-        r#"// Ví dụ JSON tại URL: { "mods": ["fabric-api", "sodium", "voicechat"] }
+        r#"// Example JSON at URL: { "mods": ["fabric-api", "sodium", "voicechat"] }
 let manifest_url = "https://example.com/server-mods.json";
-mc.log("Đang đọc manifest từ: " + manifest_url);
+mc.log("Reading manifest from: " + manifest_url);
 
-// Bỏ chú thích dòng dưới sau khi thay bằng URL server thật của bạn:
+// Uncomment after replacing manifest_url with your server JSON endpoint:
 // let data = mc.http_get_json(manifest_url);
 // for slug in data["mods"] {
 //     if !mc.has_mod(slug) {
-//         mc.log("Cài mod mới từ server: " + slug);
+//         mc.log("Installing server mod: " + slug);
 //         mc.install_mod(slug);
 //     }
 // }
-mc.log("Hãy chỉnh manifest_url thành địa chỉ JSON của server bạn.");
+mc.log("Edit manifest_url to point to your server JSON manifest.");
 "#,
     );
 

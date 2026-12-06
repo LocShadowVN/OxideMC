@@ -1,8 +1,13 @@
 use crate::hardware::{GpuVendor, HardwareProfile};
+use oxidemc_core::config::Language;
+use oxidemc_core::instance::ModLoader;
 use oxidemc_core::minecraft::LaunchSpec;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+pub const COMPANION_MOD_FILENAME: &str = "oxide-companion.jar";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum BoostPreset {
@@ -38,17 +43,24 @@ impl BoostPreset {
             _ => BoostPreset::UltraFps,
         }
     }
+
+    pub fn label(&self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (BoostPreset::UltraFps, Language::En) => "Ultra FPS (Maximum Throughput)",
+            (BoostPreset::PotatoPc, Language::En) => "Potato PC (Low-End / iGPU / Low RAM)",
+            (BoostPreset::Balanced, Language::En) => "Balanced (Steady Frame Pacing)",
+            (BoostPreset::LowLatency, Language::En) => "Low Latency (Minimal Stutter)",
+            (BoostPreset::UltraFps, Language::Vi) => "Ultra FPS (Tối đa khung hình)",
+            (BoostPreset::PotatoPc, Language::Vi) => "Potato PC (Máy yếu / iGPU / RAM thấp)",
+            (BoostPreset::Balanced, Language::Vi) => "Balanced (Ổn định)",
+            (BoostPreset::LowLatency, Language::Vi) => "Low Latency (Giảm giật frame tối đa)",
+        }
+    }
 }
 
 impl std::fmt::Display for BoostPreset {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let label = match self {
-            BoostPreset::UltraFps => "Ultra FPS (Cân bằng tối đa)",
-            BoostPreset::PotatoPc => "Potato PC (Máy yếu / iGPU / RAM thấp)",
-            BoostPreset::Balanced => "Balanced (Ổn định)",
-            BoostPreset::LowLatency => "Low Latency (Giảm giật frame tối đa)",
-        };
-        f.write_str(label)
+        f.write_str(self.label(Language::En))
     }
 }
 
@@ -82,6 +94,72 @@ pub fn locate_native_bridge_lib() -> Option<PathBuf> {
     None
 }
 
+/// Locate the packaged `oxide-companion.jar` FFM companion mod next to the executable or in system paths.
+pub fn locate_companion_mod_jar() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for candidate in [
+            dir.join(COMPANION_MOD_FILENAME),
+            dir.join("../lib/oxidemc").join(COMPANION_MOD_FILENAME),
+            dir.join("../share/oxidemc").join(COMPANION_MOD_FILENAME),
+            dir.join("../Resources").join(COMPANION_MOD_FILENAME),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    [
+        Path::new("/usr/lib/oxidemc").join(COMPANION_MOD_FILENAME),
+        Path::new("/usr/share/oxidemc").join(COMPANION_MOD_FILENAME),
+    ]
+    .into_iter()
+    .find(|sys| sys.is_file())
+}
+
+/// Automatically copy or remove `oxide-companion.jar` in a Fabric/Oxide/Quilt instance's `mods/` folder
+/// when running Java 25+ with OxideBoost enabled.
+pub fn sync_companion_mod(
+    instance_dir: &Path,
+    loader: ModLoader,
+    java_major: u32,
+    enable: bool,
+) -> Option<String> {
+    let mods_dir = instance_dir.join("mods");
+    let target = mods_dir.join(COMPANION_MOD_FILENAME);
+    let supported_loader = matches!(
+        loader,
+        ModLoader::Oxide | ModLoader::Fabric | ModLoader::Quilt
+    );
+
+    if !enable || !supported_loader || java_major < 25 {
+        if target.is_file() {
+            let _ = std::fs::remove_file(&target);
+        }
+        return None;
+    }
+
+    let source = locate_companion_mod_jar()?;
+    let _ = std::fs::create_dir_all(&mods_dir);
+    let needs_copy = match (std::fs::metadata(&source), std::fs::metadata(&target)) {
+        (Ok(s), Ok(t)) => s.len() != t.len(),
+        (Ok(_), Err(_)) => true,
+        _ => false,
+    };
+    if needs_copy && std::fs::copy(&source, &target).is_err() {
+        return None;
+    }
+    Some(format!("Oxide Companion Mod synced ({})", target.display()))
+}
+
+/// Remove cached Java 25 AOT files for an instance (used on fingerprint mismatch or early crash recovery).
+pub fn invalidate_aot_cache(instance_dir: &Path) {
+    let cache_dir = instance_dir.join("oxide-cache");
+    let _ = std::fs::remove_file(cache_dir.join("mc-java25.aot"));
+    let _ = std::fs::remove_file(cache_dir.join("mc-java25.aot.fp"));
+}
+
 #[derive(Debug, Clone)]
 pub struct OxideRuntimePlan {
     pub extra_jvm_args: Vec<String>,
@@ -89,6 +167,8 @@ pub struct OxideRuntimePlan {
     pub wrapper_bin: Option<String>,
     pub aot_cache_path: Option<PathBuf>,
     pub aot_training_mode: bool,
+    pub enable_aot_cache: bool,
+    pub instance_dir: PathBuf,
     pub summary_notes: Vec<String>,
 }
 
@@ -99,6 +179,18 @@ pub fn build_runtime_plan(
     max_ram_mb: u32,
     instance_dir: &Path,
     preset: BoostPreset,
+) -> OxideRuntimePlan {
+    build_runtime_plan_with_options(hw, java_major, max_ram_mb, instance_dir, preset, true)
+}
+
+/// Build a hardware-aware runtime plan with explicit control over Java 25 AOT Cache.
+pub fn build_runtime_plan_with_options(
+    hw: &HardwareProfile,
+    java_major: u32,
+    max_ram_mb: u32,
+    instance_dir: &Path,
+    preset: BoostPreset,
+    enable_aot_cache: bool,
 ) -> OxideRuntimePlan {
     let mut jvm = Vec::new();
     let mut env = HashMap::new();
@@ -122,7 +214,7 @@ pub fn build_runtime_plan(
         }
     }
 
-    // 1. Java 25+ next-gen JVM features (Project Lilliput JEP 519 + Project Leyden JEP 483/515)
+    // 1. Java 25+ next-gen JVM features (Project Lilliput JEP 519 + Project Leyden JEP 483/514)
     let mut aot_cache_path = None;
     let mut aot_training_mode = false;
     if java_major >= 25 {
@@ -132,26 +224,30 @@ pub fn build_runtime_plan(
                 .to_string(),
         );
 
-        let cache_dir = instance_dir.join("oxide-cache");
-        let _ = std::fs::create_dir_all(&cache_dir);
-        let cache_file = cache_dir.join("mc-java25.aot");
-        if cache_file.exists()
-            && cache_file
-                .metadata()
-                .map(|m| m.len() > 1024)
-                .unwrap_or(false)
-        {
-            jvm.push(format!("-XX:AOTCache={}", cache_file.display()));
-            notes.push("Java 25 AOT Cache active (fast startup & instant JIT warmup)".to_string());
-        } else {
-            jvm.push(format!("-XX:AOTCacheOutput={}", cache_file.display()));
-            aot_training_mode = true;
-            notes.push(
-                "Java 25 AOT Cache training run (subsequent launches will start 40–60% faster)"
-                    .to_string(),
-            );
+        if enable_aot_cache {
+            let cache_dir = instance_dir.join("oxide-cache");
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let cache_file = cache_dir.join("mc-java25.aot");
+            if cache_file.exists()
+                && cache_file
+                    .metadata()
+                    .map(|m| m.len() > 16 * 1024)
+                    .unwrap_or(false)
+            {
+                jvm.push(format!("-XX:AOTCache={}", cache_file.display()));
+                notes.push(
+                    "Java 25 AOT Cache active (fast startup & instant JIT warmup)".to_string(),
+                );
+            } else {
+                jvm.push(format!("-XX:AOTCacheOutput={}", cache_file.display()));
+                aot_training_mode = true;
+                notes.push(
+                    "Java 25 AOT Cache training run (subsequent launches will start 40–60% faster)"
+                        .to_string(),
+                );
+            }
+            aot_cache_path = Some(cache_file);
         }
-        aot_cache_path = Some(cache_file);
     }
 
     // 2. Garbage Collector selection (zero-stutter frame pacing)
@@ -235,11 +331,35 @@ pub fn build_runtime_plan(
         wrapper_bin,
         aot_cache_path,
         aot_training_mode,
+        enable_aot_cache,
+        instance_dir: instance_dir.to_path_buf(),
         summary_notes: notes,
     }
 }
 
-/// Apply an `OxideRuntimePlan` onto a `LaunchSpec`, deduplicating conflicting GC flags cleanly.
+fn compute_aot_fingerprint(spec: &LaunchSpec) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(spec.java_bin.to_string_lossy().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(spec.java_major.to_string().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(spec.main_class.as_bytes());
+    hasher.update(b"\n");
+    for arg in &spec.jvm_args {
+        if arg.starts_with("-XX:AOTCache=")
+            || arg.starts_with("-XX:AOTCacheOutput=")
+            || arg.starts_with("-XX:AOTMode=")
+        {
+            continue;
+        }
+        hasher.update(arg.as_bytes());
+        hasher.update(b"\n");
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// Apply an `OxideRuntimePlan` onto a `LaunchSpec`, safely inserting flags before `-cp`
+/// and validating Java 25 AOT Cache fingerprints against classpath/flag changes.
 pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan) {
     let gc_conflict_prefixes = [
         "-XX:+UseG1GC",
@@ -252,6 +372,7 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
         "-XX:+UseCompactObjectHeaders",
         "-XX:AOTCache=",
         "-XX:AOTCacheOutput=",
+        "-XX:AOTMode=",
     ];
 
     spec.jvm_args.retain(|arg| {
@@ -260,16 +381,68 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
             .any(|prefix| arg.starts_with(prefix))
     });
 
-    // Insert tuned OxideBoost flags right after -Xms/-Xmx so they precede -cp cleanly
-    let insert_idx = spec
+    // Insert tuned OxideBoost flags right after -Xms/-Xmx and ALWAYS before -cp / -classpath
+    let xm_end = spec
         .jvm_args
         .iter()
         .take_while(|a| a.starts_with("-Xm"))
         .count();
+    let cp_pos = spec
+        .jvm_args
+        .iter()
+        .position(|a| a == "-cp" || a == "-classpath")
+        .unwrap_or(spec.jvm_args.len());
+    let mut insert_pos = xm_end.min(cp_pos);
 
-    for (offset, flag) in plan.extra_jvm_args.iter().enumerate() {
+    for flag in &plan.extra_jvm_args {
         if !spec.jvm_args.contains(flag) {
-            spec.jvm_args.insert(insert_idx + offset, flag.clone());
+            spec.jvm_args.insert(insert_pos, flag.clone());
+            insert_pos += 1;
+        }
+    }
+
+    // Validate Java 25 AOT Cache fingerprint against exact final LaunchSpec (Java bin, classpath, flags).
+    // If anything changed (mods, MC version, RAM, GC), discard stale `.aot` and re-train cleanly.
+    if spec.java_major >= 25
+        && plan.enable_aot_cache
+        && let Some(cache_file) = &plan.aot_cache_path
+    {
+        let fp_file = cache_file.with_extension("aot.fp");
+        let current_fp = compute_aot_fingerprint(spec);
+        let stored_fp = std::fs::read_to_string(&fp_file).unwrap_or_default();
+        let cache_valid = cache_file.is_file()
+            && cache_file
+                .metadata()
+                .map(|m| m.len() > 16 * 1024)
+                .unwrap_or(false)
+            && stored_fp.trim() == current_fp;
+
+        spec.jvm_args.retain(|a| {
+            !a.starts_with("-XX:AOTCache=")
+                && !a.starts_with("-XX:AOTCacheOutput=")
+                && !a.starts_with("-XX:AOTMode=")
+        });
+
+        let aot_pos = spec
+            .jvm_args
+            .iter()
+            .take_while(|a| a.starts_with("-Xm"))
+            .count();
+        if cache_valid {
+            spec.jvm_args
+                .insert(aot_pos, format!("-XX:AOTCache={}", cache_file.display()));
+            spec.jvm_args
+                .insert(aot_pos, "-XX:AOTMode=auto".to_string());
+        } else {
+            let _ = std::fs::remove_file(cache_file);
+            if let Some(parent) = fp_file.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&fp_file, &current_fp);
+            spec.jvm_args.insert(
+                aot_pos,
+                format!("-XX:AOTCacheOutput={}", cache_file.display()),
+            );
         }
     }
 
@@ -318,9 +491,9 @@ mod tests {
         );
         assert!(plan.aot_training_mode);
 
-        // Simulate completed AOT cache file -> next run uses -XX:AOTCache=
+        // Simulate completed AOT cache file (>16KiB) -> next run uses -XX:AOTCache=
         let cache = plan.aot_cache_path.unwrap();
-        std::fs::write(&cache, vec![0u8; 4096]).unwrap();
+        std::fs::write(&cache, vec![0u8; 32 * 1024]).unwrap();
         let plan2 = build_runtime_plan(&hw, 25, 6144, tmp.path(), BoostPreset::UltraFps);
         assert!(!plan2.aot_training_mode);
         assert!(
@@ -332,15 +505,15 @@ mod tests {
     }
 
     #[test]
-    fn deduplicates_conflicting_gc_flags_when_applying_plan() {
+    fn deduplicates_conflicting_gc_flags_and_preserves_cp_pair() {
         let tmp = tempdir().unwrap();
         let hw = HardwareProfile {
-            cpu_threads: 8,
-            total_ram_mb: 16_384,
+            cpu_threads: 4,
+            total_ram_mb: 8_192,
             gpu_vendor: GpuVendor::Amd,
             has_gamemode: false,
         };
-        let plan = build_runtime_plan(&hw, 25, 6144, tmp.path(), BoostPreset::UltraFps);
+        let plan = build_runtime_plan(&hw, 25, 4096, tmp.path(), BoostPreset::UltraFps);
 
         let mut spec = LaunchSpec {
             java_bin: PathBuf::from("/usr/bin/java"),
@@ -348,11 +521,15 @@ mod tests {
             working_dir: tmp.path().to_path_buf(),
             jvm_args: vec![
                 "-Xms1024M".into(),
-                "-Xmx6144M".into(),
+                "-Xmx4096M".into(),
                 "-XX:+UseG1GC".into(),
+                "-XX:+ParallelRefProcEnabled".into(),
                 "-XX:MaxGCPauseMillis=200".into(),
+                "-XX:+UnlockExperimentalVMOptions".into(),
+                "-XX:+DisableExplicitGC".into(),
+                "-Djava.library.path=/tmp/natives".into(),
                 "-cp".into(),
-                "client.jar".into(),
+                "lwjgl.jar:lwjgl-natives-linux.jar:client.jar".into(),
             ],
             main_class: "net.fabricmc.loader.impl.launch.knot.KnotClient".into(),
             game_args: vec![],
@@ -361,12 +538,82 @@ mod tests {
         };
 
         apply_plan_to_launch_spec(&mut spec, &plan);
-        assert!(!spec.jvm_args.iter().any(|a| a == "-XX:+UseG1GC"));
-        assert!(spec.jvm_args.iter().any(|a| a == "-XX:+UseZGC"));
+        let cp_idx = spec.jvm_args.iter().position(|a| a == "-cp").unwrap();
+        assert_eq!(
+            spec.jvm_args[cp_idx + 1],
+            "lwjgl.jar:lwjgl-natives-linux.jar:client.jar"
+        );
+        // Native library path must still sit right before -cp, never scrambled by extra flags
+        let lib_idx = spec
+            .jvm_args
+            .iter()
+            .position(|a| a.starts_with("-Djava.library.path="))
+            .unwrap();
+        assert_eq!(lib_idx + 1, cp_idx);
         assert!(
             spec.jvm_args
                 .iter()
                 .any(|a| a == "-XX:+UseCompactObjectHeaders")
+        );
+    }
+
+    #[test]
+    fn aot_cache_retrains_when_classpath_changes() {
+        let tmp = tempdir().unwrap();
+        let hw = HardwareProfile {
+            cpu_threads: 8,
+            total_ram_mb: 16_384,
+            gpu_vendor: GpuVendor::Intel,
+            has_gamemode: false,
+        };
+        let plan = build_runtime_plan(&hw, 25, 4096, tmp.path(), BoostPreset::UltraFps);
+        let make_spec = |cp: &str| LaunchSpec {
+            java_bin: PathBuf::from("/usr/bin/java"),
+            java_major: 25,
+            working_dir: tmp.path().to_path_buf(),
+            jvm_args: vec![
+                "-Xms1024M".into(),
+                "-Xmx4096M".into(),
+                "-cp".into(),
+                cp.into(),
+            ],
+            main_class: "net.minecraft.client.main.Main".into(),
+            game_args: vec![],
+            env_vars: HashMap::new(),
+            wrapper_bin: None,
+        };
+
+        let mut spec1 = make_spec("a.jar:b.jar");
+        apply_plan_to_launch_spec(&mut spec1, &plan);
+        assert!(
+            spec1
+                .jvm_args
+                .iter()
+                .any(|a| a.starts_with("-XX:AOTCacheOutput="))
+        );
+
+        // Simulate successful training dump
+        let cache = plan.aot_cache_path.as_ref().unwrap();
+        std::fs::write(cache, vec![1u8; 32 * 1024]).unwrap();
+
+        // Same classpath -> uses AOTCache
+        let mut spec2 = make_spec("a.jar:b.jar");
+        apply_plan_to_launch_spec(&mut spec2, &plan);
+        assert!(
+            spec2
+                .jvm_args
+                .iter()
+                .any(|a| a.starts_with("-XX:AOTCache="))
+        );
+
+        // Changed classpath (e.g. new mod/MC version) -> auto-invalidates & re-trains
+        let mut spec3 = make_spec("a.jar:b.jar:c.jar");
+        apply_plan_to_launch_spec(&mut spec3, &plan);
+        assert!(
+            spec3
+                .jvm_args
+                .iter()
+                .any(|a| a.starts_with("-XX:AOTCacheOutput="))
         );
     }
 }

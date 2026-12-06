@@ -7,6 +7,7 @@ pub use engine::{
 };
 pub use hardware::{GpuVendor, HardwareProfile};
 pub use profile::{
-    BoostPreset, OxideRuntimePlan, apply_plan_to_launch_spec, build_runtime_plan,
-    locate_native_bridge_lib,
+    BoostPreset, COMPANION_MOD_FILENAME, OxideRuntimePlan, apply_plan_to_launch_spec,
+    build_runtime_plan, build_runtime_plan_with_options, invalidate_aot_cache,
+    locate_companion_mod_jar, locate_native_bridge_lib, sync_companion_mod,
 };

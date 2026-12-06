@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "oxide-companion",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "name": "Oxide Native FFM Companion",
-  "description": "Zero-gameplay-impact Java 25 FFM bridge loading liboxidemc_native for Rust-accelerated frustum+fog culling, greedy meshing, and 3D DDA occlusion while preserving 100% Fabric mod compatibility.",
+  "description": "Zero-gameplay-impact Java 25 Project Panama FFM companion connecting Fabric/Quilt clients to Rust liboxidemc_native (ABI v2) with reusable off-heap buffers and zero Mixin conflicts.",
   "authors": ["OxideMC Contributors"],
   "license": "GPL-3.0-only",
   "environment": "client",

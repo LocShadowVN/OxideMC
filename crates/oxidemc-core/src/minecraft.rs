@@ -189,12 +189,14 @@ pub struct GameLogEntry {
 
 impl GameLogEntry {
     pub fn classify(source: impl Into<String>, message: String, is_stderr: bool) -> Self {
+        let message = message.replace('\t', "    ").replace('\r', "");
         let upper = message.to_ascii_uppercase();
         let level = if is_stderr
             || upper.contains("/ERROR]")
             || upper.contains("[ERROR")
             || upper.contains("EXCEPTION")
             || upper.contains("CRASH")
+            || upper.contains("~~ERROR~~")
         {
             LogLevel::Error
         } else if upper.contains("/WARN]") || upper.contains("[WARN") {
@@ -240,6 +242,15 @@ pub fn current_mojang_arch() -> &'static str {
     }
 }
 
+fn normalize_arch(raw: &str) -> &str {
+    match raw.to_ascii_lowercase().as_str() {
+        "x86_64" | "amd64" | "x64" => "x86_64",
+        "arm64" | "aarch64" => "arm64",
+        "x86" | "i386" | "i686" => "x86",
+        _ => raw,
+    }
+}
+
 pub fn rules_allow(rules: Option<&[OsRule]>) -> bool {
     let Some(rules) = rules else {
         return true;
@@ -259,8 +270,27 @@ pub fn rules_allow(rules: Option<&[OsRule]>) -> bool {
         let matches = match &rule.os {
             None => true,
             Some(os_match) => {
-                let name_ok = os_match.name.as_deref().map(|n| n == os).unwrap_or(true);
-                let arch_ok = os_match.arch.as_deref().map(|a| a == arch).unwrap_or(true);
+                let name_ok = os_match
+                    .name
+                    .as_deref()
+                    .map(|n| {
+                        let lower = n.to_ascii_lowercase();
+                        if lower == os {
+                            true
+                        } else if let Some(base) = lower.strip_suffix("-arm64") {
+                            base == os && arch == "arm64"
+                        } else if let Some(base) = lower.strip_suffix("-x86_64") {
+                            base == os && arch == "x86_64"
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(true);
+                let arch_ok = os_match
+                    .arch
+                    .as_deref()
+                    .map(|a| normalize_arch(a).eq_ignore_ascii_case(arch))
+                    .unwrap_or(true);
                 name_ok && arch_ok
             }
         };
@@ -336,7 +366,9 @@ pub async fn fetch_version_details(
         .into_iter()
         .find(|v| v.id == mc_version)
         .ok_or_else(|| {
-            CoreError::NotFound(format!("Không tìm thấy phiên bản Minecraft {mc_version}"))
+            CoreError::NotFound(format!(
+                "Minecraft version '{mc_version}' not found in Mojang manifest"
+            ))
         })?;
 
     let text = http
@@ -373,7 +405,7 @@ pub async fn prepare_launch(
     };
 
     send_stage(&format!(
-        "Đang tải metadata Minecraft {}...",
+        "Loading Minecraft {} metadata...",
         instance.mc_version
     ));
     let details = fetch_version_details(http, paths, &instance.mc_version).await?;
@@ -381,7 +413,7 @@ pub async fn prepare_launch(
     // 1. Resolve Mod Loader profile (Fabric / Quilt) if applicable
     let loader_profile = if instance.loader != crate::instance::ModLoader::Vanilla {
         send_stage(&format!(
-            "Đang tải cấu hình {}...",
+            "Loading {} profile...",
             instance.loader.display_name()
         ));
         fetch_loader_profile(
@@ -414,6 +446,7 @@ pub async fn prepare_launch(
     let mut tasks: Vec<DownloadTask> = Vec::new();
     let mut classpath_entries: Vec<(String, PathBuf)> = Vec::new();
     let mut native_jars: Vec<PathBuf> = Vec::new();
+    let mut modern_native_jars: Vec<PathBuf> = Vec::new();
 
     // Client JAR
     let client_jar = paths
@@ -432,7 +465,10 @@ pub async fn prepare_launch(
     let mut seen_artifacts: HashSet<String> = HashSet::new();
     if let Some(profile) = &loader_profile {
         for lib in &profile.libraries {
-            let key = maven_group_artifact_key(&lib.name);
+            if !native_classifier_matches_host(&lib.name) {
+                continue;
+            }
+            let key = maven_dedup_key(&lib.name);
             let dest = paths.libraries_dir().join(&lib.path);
             tasks.push(DownloadTask {
                 url: lib.url.clone(),
@@ -447,13 +483,15 @@ pub async fn prepare_launch(
         }
     }
 
-    // Vanilla libraries + native classifiers
+    // Vanilla libraries + modern classifier natives (1.19–26.x) + legacy native classifiers (<=1.18.2)
     let os_name = current_mojang_os();
     for lib in &details.libraries {
-        if !rules_allow(lib.rules.as_deref()) {
+        if !rules_allow(lib.rules.as_deref()) || !native_classifier_matches_host(&lib.name) {
             continue;
         }
-        let key = maven_group_artifact_key(&lib.name);
+        let key = maven_dedup_key(&lib.name);
+        let is_modern_native =
+            maven_classifier(&lib.name).is_some_and(|c| c.starts_with("natives-"));
 
         if let Some(downloads) = &lib.downloads {
             if let Some(art) = &downloads.artifact {
@@ -470,6 +508,9 @@ pub async fn prepare_launch(
                         expected_size: Some(art.size),
                         label: lib.name.clone(),
                     });
+                    if is_modern_native {
+                        modern_native_jars.push(dest.clone());
+                    }
                     if seen_artifacts.insert(key.clone()) {
                         classpath_entries.push((lib.name.clone(), dest));
                     }
@@ -521,6 +562,9 @@ pub async fn prepare_launch(
                 expected_size: None,
                 label: lib.name.clone(),
             });
+            if is_modern_native {
+                modern_native_jars.push(dest.clone());
+            }
             if seen_artifacts.insert(key) {
                 classpath_entries.push((lib.name.clone(), dest));
             }
@@ -530,7 +574,7 @@ pub async fn prepare_launch(
     classpath_entries.push(("client".to_string(), client_jar));
 
     // Download libraries & client JAR concurrently
-    send_stage("Đang tải thư viện & Minecraft client...");
+    send_stage("Downloading libraries & Minecraft client...");
     download_batch(
         http.clone(),
         tasks,
@@ -540,7 +584,7 @@ pub async fn prepare_launch(
     .await?;
 
     // 4. Download asset index & assets
-    send_stage("Đang kiểm tra tài nguyên (assets)...");
+    send_stage("Verifying game assets...");
     let index_path = paths
         .assets_dir()
         .join("indexes")
@@ -591,15 +635,19 @@ pub async fn prepare_launch(
         .await?;
     }
 
-    // 5. Extract native libraries into instance/natives
+    // 5. Extract native libraries into instance/natives (both legacy & modern LWJGL/SDL natives)
     let game_dir = instance.game_dir(paths);
     let natives_dir = game_dir.join("natives");
     tokio::fs::create_dir_all(&natives_dir).await?;
-    if !native_jars.is_empty() {
+    if !native_jars.is_empty() || !modern_native_jars.is_empty() {
+        send_stage("Extracting native libraries...");
         let natives_dir_clone = natives_dir.clone();
         tokio::task::spawn_blocking(move || -> CoreResult<()> {
             for jar in native_jars {
                 extract_natives_jar(&jar, &natives_dir_clone)?;
+            }
+            for jar in modern_native_jars {
+                extract_modern_natives_jar(&jar, &natives_dir_clone)?;
             }
             Ok(())
         })
@@ -656,6 +704,27 @@ pub async fn prepare_launch(
         }
     }
 
+    // Ensure critical native & macOS flags are always present
+    if !jvm_args
+        .iter()
+        .any(|a| a.starts_with("-Djava.library.path="))
+    {
+        jvm_args.push(format!("-Djava.library.path={}", natives_dir.display()));
+    }
+    if !jvm_args
+        .iter()
+        .any(|a| a.starts_with("-Dorg.lwjgl.system.SharedLibraryExtractPath="))
+    {
+        jvm_args.push(format!(
+            "-Dorg.lwjgl.system.SharedLibraryExtractPath={}",
+            natives_dir.display()
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    if !jvm_args.iter().any(|a| a == "-XstartOnFirstThread") {
+        jvm_args.push("-XstartOnFirstThread".to_string());
+    }
+
     // Ensure -cp is present if manifest omitted it
     if !jvm_args.iter().any(|a| a == "-cp" || a == "-classpath") {
         jvm_args.push("-cp".to_string());
@@ -677,6 +746,20 @@ pub async fn prepare_launch(
         for a in &profile.game_args {
             game_args.push(substitute_vars(a, &vars));
         }
+    }
+
+    // Apply optional custom game window dimensions / fullscreen from instance settings
+    if let (Some(w), Some(h)) = (instance.window_width, instance.window_height)
+        && w >= 320
+        && h >= 240
+    {
+        game_args.push("--width".to_string());
+        game_args.push(w.to_string());
+        game_args.push("--height".to_string());
+        game_args.push(h.to_string());
+    }
+    if instance.fullscreen && !game_args.iter().any(|a| a == "--fullscreen") {
+        game_args.push("--fullscreen".to_string());
     }
 
     let main_class = loader_profile
@@ -730,17 +813,132 @@ async fn resolve_java_for_launch(
         return Ok((installed.path, installed.major_version));
     }
     Err(CoreError::NotFound(format!(
-        "Không tìm thấy Java {required_major}. Hãy cài Java {required_major} hoặc bật 'Tự động tải Java Runtime' trong Cài đặt."
+        "Java {required_major} runtime not found. Install Java {required_major} or enable 'Auto-download Java Runtime' in Settings."
     )))
 }
 
-fn maven_group_artifact_key(coord: &str) -> String {
-    let parts: Vec<&str> = coord.split(':').collect();
-    if parts.len() >= 2 {
+/// Re-verify game JAR, libraries, natives, and assets for an instance and re-extract clean natives.
+pub async fn repair_instance_files(
+    http: &Client,
+    paths: &LauncherPaths,
+    config: &LauncherConfig,
+    instance: &Instance,
+    account: &Account,
+    progress_tx: Option<mpsc::UnboundedSender<DownloadProgress>>,
+) -> CoreResult<LaunchSpec> {
+    let game_dir = instance.game_dir(paths);
+    let natives_dir = game_dir.join("natives");
+    if natives_dir.exists() {
+        let _ = tokio::fs::remove_dir_all(&natives_dir).await;
+    }
+    // Also clear cached version JSON so fresh Mojang metadata is fetched
+    let ver_json = paths
+        .versions_dir()
+        .join(&instance.mc_version)
+        .join(format!("{}.json", instance.mc_version));
+    if ver_json.exists() {
+        let _ = tokio::fs::remove_file(&ver_json).await;
+    }
+    prepare_launch(http, paths, config, instance, account, progress_tx).await
+}
+
+/// Find the most recent Minecraft crash report file in `<game_dir>/crash-reports/`.
+pub fn latest_crash_report(game_dir: &Path) -> Option<PathBuf> {
+    let dir = game_dir.join("crash-reports");
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+        {
+            let mtime = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+                best = Some((mtime, path));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+pub fn maven_classifier(coord: &str) -> Option<&str> {
+    let main_part = coord.split_once('@').map(|(m, _)| m).unwrap_or(coord);
+    let mut parts = main_part.split(':');
+    let _group = parts.next()?;
+    let _artifact = parts.next()?;
+    let _version = parts.next()?;
+    parts.next().filter(|c| !c.is_empty())
+}
+
+/// Deduplication key for Maven libraries. Includes `:classifier` (e.g. `:natives-linux`)
+/// so modern LWJGL/SDL native JARs never collide with their main Java class JARs.
+pub fn maven_dedup_key(coord: &str) -> String {
+    let main_part = coord.split_once('@').map(|(m, _)| m).unwrap_or(coord);
+    let parts: Vec<&str> = main_part.split(':').collect();
+    if parts.len() >= 4 && !parts[3].is_empty() {
+        format!("{}:{}:{}", parts[0], parts[1], parts[3])
+    } else if parts.len() >= 2 {
         format!("{}:{}", parts[0], parts[1])
     } else {
-        coord.to_string()
+        main_part.to_string()
     }
+}
+
+/// Filter `:natives-*` Maven classifiers against the current host OS and CPU architecture.
+pub fn native_classifier_matches_host(coord: &str) -> bool {
+    let Some(classifier) = maven_classifier(coord) else {
+        return true;
+    };
+    let lower = classifier.to_ascii_lowercase();
+    if !lower.starts_with("natives-") {
+        return true;
+    }
+
+    // 1. OS check (uses runtime host helper to avoid target-specific needless_bool lints)
+    let host_os = current_mojang_os();
+    let os_ok = if lower.contains("windows") {
+        host_os == "windows"
+    } else if lower.contains("macos") || lower.contains("osx") {
+        host_os == "osx"
+    } else if lower.contains("linux") {
+        host_os == "linux"
+    } else {
+        true
+    };
+    if !os_ok {
+        return false;
+    }
+
+    // 2. Architecture check
+    let host_arch = current_mojang_arch();
+    if lower.contains("arm64") || lower.contains("aarch64") {
+        return host_arch == "arm64";
+    }
+    if lower.contains("arm32") || lower.contains("armv7") {
+        return cfg!(target_arch = "arm");
+    }
+    if lower.contains("ppc64") || lower.contains("riscv") || lower.contains("loongarch") {
+        return false;
+    }
+    if lower.contains("x86_64") || lower.contains("x64") || lower.contains("amd64") {
+        return host_arch == "x86_64";
+    }
+    if lower.ends_with("-x86") || lower.contains("-x86-") {
+        return host_arch == "x86";
+    }
+
+    // Plain `natives-linux` / `natives-windows` / `natives-macos`:
+    // On Linux & Windows, LWJGL ships x64 in the unsuffixed classifier and arm64 in `-arm64`.
+    !(host_arch == "arm64" && host_os != "osx")
 }
 
 fn build_arg_variables(
@@ -790,7 +988,7 @@ fn substitute_vars(input: &str, vars: &HashMap<&'static str, String>) -> String 
     out
 }
 
-fn collect_argument_value(
+pub(crate) fn collect_argument_value(
     val: &serde_json::Value,
     vars: &HashMap<&'static str, String>,
     out: &mut Vec<String>,
@@ -843,6 +1041,69 @@ fn extract_natives_jar(jar_path: &Path, natives_dir: &Path) -> CoreResult<()> {
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let mut out_file = std::fs::File::create(&out_path)?;
+        std::io::copy(&mut entry, &mut out_file)?;
+    }
+    Ok(())
+}
+
+fn is_shared_native_lib(filename: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    lower.ends_with(".so")
+        || lower.contains(".so.")
+        || lower.ends_with(".dll")
+        || lower.ends_with(".dylib")
+        || lower.ends_with(".jnilib")
+}
+
+fn entry_path_matches_host_arch(rel_str: &str) -> bool {
+    let lower = rel_str.to_ascii_lowercase();
+    let host_arch = current_mojang_arch();
+    if lower.contains("/arm64/") || lower.contains("/aarch64/") {
+        return host_arch == "arm64";
+    }
+    if lower.contains("/arm32/") || lower.contains("/armv7/") {
+        return cfg!(target_arch = "arm");
+    }
+    if lower.contains("/x64/") || lower.contains("/x86_64/") || lower.contains("/amd64/") {
+        return host_arch == "x86_64";
+    }
+    if lower.contains("/x86/") || lower.contains("/i386/") {
+        return host_arch == "x86";
+    }
+    if lower.contains("/ppc64") || lower.contains("/riscv") || lower.contains("/loongarch") {
+        return false;
+    }
+    true
+}
+
+/// Extract host-matching shared libraries (`.so`, `.dll`, `.dylib`) from modern LWJGL/SDL `:natives-*` JARs
+/// flat into `natives_dir` so both `-Djava.library.path` and classpath `SharedLibraryLoader` succeed.
+fn extract_modern_natives_jar(jar_path: &Path, natives_dir: &Path) -> CoreResult<()> {
+    if !jar_path.exists() {
+        return Ok(());
+    }
+    let file = std::fs::File::open(jar_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let rel_str = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
+        if rel_str.starts_with("/META-INF/") || !entry_path_matches_host_arch(&rel_str) {
+            continue;
+        }
+        let Some(fname) = rel.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_shared_native_lib(fname) {
+            continue;
+        }
+        let out_path = natives_dir.join(fname);
         let mut out_file = std::fs::File::create(&out_path)?;
         std::io::copy(&mut entry, &mut out_file)?;
     }
@@ -941,5 +1202,55 @@ mod tests {
             },
         ];
         assert!(!rules_allow(Some(&disallow_current)));
+    }
+
+    #[test]
+    fn maven_dedup_key_preserves_native_classifiers() {
+        let main_jar = maven_dedup_key("org.lwjgl:lwjgl:3.4.3-snapshot");
+        let native_jar = maven_dedup_key("org.lwjgl:lwjgl:3.4.3-snapshot:natives-linux");
+        assert_eq!(main_jar, "org.lwjgl:lwjgl");
+        assert_eq!(native_jar, "org.lwjgl:lwjgl:natives-linux");
+        assert_ne!(main_jar, native_jar);
+
+        // Loader override still deduplicates same group:artifact without classifier
+        assert_eq!(
+            maven_dedup_key("org.ow2.asm:asm:9.7.1"),
+            maven_dedup_key("org.ow2.asm:asm:9.6")
+        );
+    }
+
+    #[test]
+    fn native_classifier_filtering_respects_host() {
+        assert!(native_classifier_matches_host(
+            "org.lwjgl:lwjgl:3.4.3-snapshot"
+        ));
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            assert!(native_classifier_matches_host(
+                "org.lwjgl:lwjgl:3.4.3-snapshot:natives-linux"
+            ));
+            assert!(!native_classifier_matches_host(
+                "org.lwjgl:lwjgl:3.4.3-snapshot:natives-linux-arm64"
+            ));
+            assert!(!native_classifier_matches_host(
+                "org.lwjgl:lwjgl:3.4.3-snapshot:natives-windows"
+            ));
+            assert!(!native_classifier_matches_host(
+                "org.lwjgl:lwjgl:3.4.3-snapshot:natives-macos-arm64"
+            ));
+        }
+    }
+
+    #[test]
+    fn log_classify_sanitizes_tabs_and_detects_sdl_errors() {
+        let entry = GameLogEntry::classify(
+            "Test",
+            "\tSDL Platform: ~~ERROR~~ NoClassDefFoundError\r".to_string(),
+            false,
+        );
+        assert!(!entry.message.contains('\t'));
+        assert!(!entry.message.contains('\r'));
+        assert!(entry.message.starts_with("    SDL Platform:"));
+        assert_eq!(entry.level, LogLevel::Error);
     }
 }

@@ -25,12 +25,33 @@ impl ScriptHook {
     ];
 
     pub fn display_name(&self) -> &'static str {
-        match self {
-            ScriptHook::Manual => "Chạy thủ công (Manual)",
-            ScriptHook::PreLaunch => "Trước khi mở game (Pre-Launch)",
-            ScriptHook::PostExit => "Sau khi thoát game (Post-Exit)",
-            ScriptHook::OnInstanceCreate => "Khi tạo Instance mới",
-            ScriptHook::OnModInstall => "Sau khi cài Mod",
+        self.label(oxidemc_core::config::Language::En)
+    }
+
+    pub fn label(&self, lang: oxidemc_core::config::Language) -> &'static str {
+        match (self, lang) {
+            (ScriptHook::Manual, oxidemc_core::config::Language::En) => "Manual",
+            (ScriptHook::PreLaunch, oxidemc_core::config::Language::En) => {
+                "Before Launch (Pre-Launch)"
+            }
+            (ScriptHook::PostExit, oxidemc_core::config::Language::En) => {
+                "After Game Exit (Post-Exit)"
+            }
+            (ScriptHook::OnInstanceCreate, oxidemc_core::config::Language::En) => {
+                "On Instance Create"
+            }
+            (ScriptHook::OnModInstall, oxidemc_core::config::Language::En) => "After Mod Install",
+            (ScriptHook::Manual, oxidemc_core::config::Language::Vi) => "Chạy thủ công (Manual)",
+            (ScriptHook::PreLaunch, oxidemc_core::config::Language::Vi) => {
+                "Trước khi mở game (Pre-Launch)"
+            }
+            (ScriptHook::PostExit, oxidemc_core::config::Language::Vi) => {
+                "Sau khi thoát game (Post-Exit)"
+            }
+            (ScriptHook::OnInstanceCreate, oxidemc_core::config::Language::Vi) => {
+                "Khi tạo Instance mới"
+            }
+            (ScriptHook::OnModInstall, oxidemc_core::config::Language::Vi) => "Sau khi cài Mod",
         }
     }
 
@@ -89,47 +110,87 @@ pub enum VisualAction {
 
 impl VisualAction {
     pub fn summary(&self) -> String {
+        self.summary_localized(oxidemc_core::config::Language::En)
+    }
+
+    pub fn summary_localized(&self, lang: oxidemc_core::config::Language) -> String {
+        let vi = lang == oxidemc_core::config::Language::Vi;
         match self {
             VisualAction::BackupWorlds { world_name } => {
                 if world_name.trim().is_empty() {
-                    "Sao lưu tất cả thế giới (saves/) thành ZIP".to_string()
-                } else {
+                    if vi {
+                        "Sao lưu tất cả thế giới (saves/) thành ZIP".to_string()
+                    } else {
+                        "Backup all worlds (saves/) to ZIP".to_string()
+                    }
+                } else if vi {
                     format!("Sao lưu thế giới '{world_name}' thành ZIP")
+                } else {
+                    format!("Backup world '{world_name}' to ZIP")
                 }
             }
             VisualAction::UpdateAllMods => {
-                "Tự động kiểm tra & cập nhật tất cả Mod Modrinth".to_string()
-            }
-            VisualAction::InstallModrinthMod { slug } => {
-                format!("Cài Mod Modrinth: {slug}")
-            }
-            VisualAction::ToggleMod { filename, enabled } => {
-                if *enabled {
-                    format!("Bật mod: {filename}")
+                if vi {
+                    "Tự động kiểm tra & cập nhật tất cả Mod Modrinth".to_string()
                 } else {
-                    format!("Tắt mod: {filename}")
+                    "Check & update all compatible Modrinth mods".to_string()
                 }
             }
+            VisualAction::InstallModrinthMod { slug } => {
+                if vi {
+                    format!("Cài Mod Modrinth: {slug}")
+                } else {
+                    format!("Install Modrinth mod: {slug}")
+                }
+            }
+            VisualAction::ToggleMod { filename, enabled } => match (vi, *enabled) {
+                (true, true) => format!("Bật mod: {filename}"),
+                (true, false) => format!("Tắt mod: {filename}"),
+                (false, true) => format!("Enable mod: {filename}"),
+                (false, false) => format!("Disable mod: {filename}"),
+            },
             VisualAction::SetRam { min_mb, max_mb } => {
-                format!("Đặt RAM: {min_mb}MB - {max_mb}MB")
+                if vi {
+                    format!("Đặt RAM: {min_mb}MB - {max_mb}MB")
+                } else {
+                    format!("Set RAM: {min_mb}MB - {max_mb}MB")
+                }
             }
             VisualAction::SetJvmArgs { args } => {
-                format!("Đặt JVM Args: {args}")
+                if vi {
+                    format!("Đặt JVM Args: {args}")
+                } else {
+                    format!("Set JVM Args: {args}")
+                }
             }
             VisualAction::WriteOption {
                 relative_path,
                 key,
                 value,
             } => {
-                format!("Ghi cấu hình {relative_path}: {key} = {value}")
+                if vi {
+                    format!("Ghi cấu hình {relative_path}: {key} = {value}")
+                } else {
+                    format!("Write option {relative_path}: {key} = {value}")
+                }
             }
             VisualAction::SyncDirectory {
                 source_dir,
                 target_subpath,
             } => {
-                format!("Đồng bộ thư mục '{source_dir}' -> '{target_subpath}'")
+                if vi {
+                    format!("Đồng bộ thư mục '{source_dir}' -> '{target_subpath}'")
+                } else {
+                    format!("Sync directory '{source_dir}' -> '{target_subpath}'")
+                }
             }
-            VisualAction::LogMessage { text } => format!("Ghi log: {text}"),
+            VisualAction::LogMessage { text } => {
+                if vi {
+                    format!("Ghi log: {text}")
+                } else {
+                    format!("Log message: {text}")
+                }
+            }
         }
     }
 }
@@ -141,8 +202,8 @@ fn escape_rhai_str(s: &str) -> String {
 /// Compile a sequence of visual automation steps into clean, editable Rhai source code.
 pub fn compile_visual_actions_to_rhai(actions: &[VisualAction]) -> String {
     let mut lines = vec![
-        "// Tự động sinh bởi OxideMC Visual Rule Builder".to_string(),
-        "mc.log(\"Bắt đầu chạy kịch bản cho instance: \" + INSTANCE_NAME);".to_string(),
+        "// Auto-generated by OxideMC Visual Rule Builder".to_string(),
+        "mc.log(\"Running automation script for instance: \" + INSTANCE_NAME);".to_string(),
     ];
 
     for action in actions {
@@ -151,19 +212,20 @@ pub fn compile_visual_actions_to_rhai(actions: &[VisualAction]) -> String {
                 let w = world_name.trim();
                 if w.is_empty() {
                     lines.push("let path = mc.backup_worlds();".to_string());
-                    lines.push("mc.log(\"Đã sao lưu thế giới tại: \" + path);".to_string());
+                    lines.push("mc.log(\"Worlds backed up to: \" + path);".to_string());
                 } else {
                     lines.push(format!(
                         "let path = mc.backup_world(\"{}\");",
                         escape_rhai_str(w)
                     ));
-                    lines.push("mc.log(\"Đã sao lưu thế giới tại: \" + path);".to_string());
+                    lines.push("mc.log(\"World backed up to: \" + path);".to_string());
                 }
             }
             VisualAction::UpdateAllMods => {
                 lines.push("let updated = mc.update_mods();".to_string());
-                lines
-                    .push("mc.log(\"Hoàn tất cập nhật mod, số mod mới: \" + updated);".to_string());
+                lines.push(
+                    "mc.log(\"Mod update complete, updated count: \" + updated);".to_string(),
+                );
             }
             VisualAction::InstallModrinthMod { slug } => {
                 lines.push(format!(
@@ -214,7 +276,7 @@ pub fn compile_visual_actions_to_rhai(actions: &[VisualAction]) -> String {
                     escape_rhai_str(source_dir.trim()),
                     escape_rhai_str(target_subpath.trim())
                 ));
-                lines.push("mc.log(\"Đã đồng bộ \" + copied + \" tệp.\");".to_string());
+                lines.push("mc.log(\"Synced \" + copied + \" files.\");".to_string());
             }
             VisualAction::LogMessage { text } => {
                 lines.push(format!("mc.log(\"{}\");", escape_rhai_str(text)));
@@ -222,7 +284,7 @@ pub fn compile_visual_actions_to_rhai(actions: &[VisualAction]) -> String {
         }
     }
 
-    lines.push("mc.log(\"Hoàn tất kịch bản!\");".to_string());
+    lines.push("mc.log(\"Script finished!\");".to_string());
     lines.join("\n")
 }
 

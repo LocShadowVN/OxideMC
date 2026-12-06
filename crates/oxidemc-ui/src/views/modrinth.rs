@@ -1,4 +1,5 @@
 use crate::app::{Message, OxideApp};
+use crate::i18n::Labeled;
 use crate::theme::{
     Palette, card_style, input_style, nav_button, primary_button, secondary_button, subtle_box,
 };
@@ -10,17 +11,29 @@ use iced::{Alignment, Element, Length};
 use oxidemc_core::modrinth::{ProjectType, SortOrder};
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
+    let i18n = app.i18n();
+    let lang = app.lang();
+
     let target_label = if app.modrinth_type == ProjectType::Modpack {
-        "Modpack sẽ tự động tạo một Instance mới kèm toàn bộ mod & cấu hình (.mrpack)".to_string()
+        i18n.t(
+            "Modpacks automatically create a new Instance with all mods & overrides (.mrpack).",
+            "Modpack sẽ tự động tạo một Instance mới kèm toàn bộ mod & cấu hình (.mrpack).",
+        )
+        .to_string()
     } else if let Some(inst) = app.selected_instance() {
         format!(
-            "Đang cài vào Instance: {} (MC {} • {})",
+            "{}: {} (MC {} • {})",
+            i18n.t("Installing into Instance", "Đang cài vào Instance"),
             inst.name,
             inst.mc_version,
             inst.loader.display_name()
         )
     } else {
-        "Chưa chọn Instance đích — hãy tạo Instance ở tab Instances trước khi cài Mod.".to_string()
+        i18n.t(
+            "No target Instance selected — create or select an Instance first.",
+            "Chưa chọn Instance đích — hãy tạo Instance ở tab Instances trước khi cài Mod.",
+        )
+        .to_string()
     };
 
     let header = row![
@@ -30,7 +43,10 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         ]
         .spacing(2)
         .width(Length::Fill),
-        neutral_tag(format!("{} kết quả", app.modrinth_total), p),
+        neutral_tag(
+            format!("{} {}", app.modrinth_total, i18n.t("results", "kết quả")),
+            p
+        ),
     ]
     .align_y(Alignment::Center);
 
@@ -46,52 +62,190 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         );
     }
 
+    // Localized SortOrder picker
+    let sort_options: Vec<Labeled<SortOrder>> = SortOrder::ALL
+        .iter()
+        .map(|&s| Labeled::new(s, s.label(lang)))
+        .collect();
+    let selected_sort = Some(Labeled::new(
+        app.modrinth_sort,
+        app.modrinth_sort.label(lang),
+    ));
+
+    // Quick category filter pills (for Mods & Modpacks)
+    let categories: &[(Option<&'static str>, &'static str)] = &[
+        (None, i18n.t("All Categories", "Tất cả")),
+        (Some("optimization"), i18n.t("Optimization", "Tối ưu FPS")),
+        (Some("technology"), i18n.t("Technology", "Công nghệ")),
+        (Some("adventure"), i18n.t("Adventure", "Phiêu lưu")),
+        (Some("magic"), i18n.t("Magic", "Phép thuật")),
+        (Some("utility"), i18n.t("Utility", "Tiện ích")),
+        (Some("library"), i18n.t("Library", "Thư viện")),
+    ];
+    let mut cat_row = row![].spacing(6).align_y(Alignment::Center);
+    for (slug, label) in categories {
+        let active = app.modrinth_category.as_deref() == *slug;
+        cat_row = cat_row.push(
+            button(text(*label).size(11))
+                .padding([4, 10])
+                .style(nav_button(p, active))
+                .on_press(Message::ModrinthCategoryChanged(
+                    slug.map(|s| s.to_string()),
+                )),
+        );
+    }
+
     // Search & filter bar
-    let search_bar = container(
-        column![
-            row![
-                text_input(
-                    "Tìm kiếm mod, shader, resource pack, modpack (VD: sodium, iris, create, cobblemon)...",
-                    &app.modrinth_query
-                )
-                .on_input(Message::ModrinthQueryChanged)
-                .on_submit(Message::ModrinthSearchSubmit)
-                .style(input_style(p))
-                .padding(10)
-                .width(Length::Fill),
-                pick_list(
-                    SortOrder::ALL,
-                    Some(app.modrinth_sort),
-                    Message::ModrinthSortChanged
-                )
-                .width(Length::Fixed(185.0)),
-                button(text(if app.modrinth_loading {
-                    "Đang tìm..."
+    let mut search_col = column![
+        row![
+            text_input(
+                i18n.t(
+                    "Search mods, shaders, resource packs, modpacks (e.g. sodium, iris, lithium, fabric-api)...",
+                    "Tìm kiếm mod, shader, resource pack, modpack (VD: sodium, iris, create, cobblemon)..."
+                ),
+                &app.modrinth_query
+            )
+            .on_input(Message::ModrinthQueryChanged)
+            .on_submit(Message::ModrinthSearchSubmit)
+            .style(input_style(p))
+            .padding(10)
+            .width(Length::Fill),
+            pick_list(sort_options, selected_sort, |item| {
+                Message::ModrinthSortChanged(item.value)
+            })
+            .width(Length::Fixed(185.0)),
+            button(
+                text(if app.modrinth_loading {
+                    i18n.t("Searching...", "Đang tìm...")
                 } else {
-                    "Tìm kiếm"
+                    i18n.t("Search", "Tìm kiếm")
                 })
-                .size(14))
-                .padding([10, 18])
-                .style(primary_button(p))
-                .on_press(Message::ModrinthSearchSubmit),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            row![
-                type_tabs,
-                container("").width(Length::Fill),
-                toggler(app.modrinth_filter_instance)
-                    .label("Lọc theo MC Version & Loader của Instance đang chọn")
-                    .on_toggle(Message::ModrinthFilterByInstanceToggled),
-            ]
-            .align_y(Alignment::Center)
-            .spacing(12),
+                .size(14)
+            )
+            .padding([10, 18])
+            .style(primary_button(p))
+            .on_press(Message::ModrinthSearchSubmit),
         ]
-        .spacing(10),
-    )
-    .padding(14)
-    .width(Length::Fill)
-    .style(card_style(p));
+        .spacing(10)
+        .align_y(Alignment::Center),
+        row![
+            type_tabs,
+            container("").width(Length::Fill),
+            toggler(app.modrinth_filter_instance)
+                .label(i18n.t(
+                    "Match selected Instance MC Version & Loader",
+                    "Lọc theo MC Version & Loader của Instance đang chọn"
+                ))
+                .on_toggle(Message::ModrinthFilterByInstanceToggled),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(12),
+    ]
+    .spacing(10);
+
+    if matches!(app.modrinth_type, ProjectType::Mod | ProjectType::Modpack) {
+        search_col = search_col.push(cat_row);
+    }
+
+    let search_bar = container(search_col)
+        .padding(14)
+        .width(Length::Fill)
+        .style(card_style(p));
+
+    // Optional Version Inspector Drawer
+    let version_drawer: Option<Element<'a, Message>> = app.inspecting_project.as_ref().map(|hit| {
+        let mut ver_list = column![].spacing(6).width(Length::Fill);
+        if app.loading_versions {
+            ver_list = ver_list.push(
+                text(i18n.t("Loading compatible versions...", "Đang tải danh sách phiên bản..."))
+                    .size(12)
+                    .color(p.text_muted),
+            );
+        } else if app.inspecting_versions.is_empty() {
+            ver_list = ver_list.push(
+                text(i18n.t(
+                    "No compatible versions found for the selected Instance MC version/loader.",
+                    "Không tìm thấy phiên bản tương thích với MC version/loader của Instance đang chọn."
+                ))
+                .size(12)
+                .color(p.warn),
+            );
+        } else {
+            for v in app.inspecting_versions.iter().take(20) {
+                let gv_summary = v
+                    .game_versions
+                    .iter()
+                    .take(4)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let loaders_summary = v.loaders.join(", ");
+                let installing = app.installing_projects.contains(&hit.project_id);
+                let btn = if installing {
+                    button(text(i18n.t("Installing...", "Đang cài...")).size(11))
+                        .padding([5, 10])
+                        .style(secondary_button(p))
+                } else {
+                    button(text(i18n.t("Install", "Cài bản này")).size(11))
+                        .padding([5, 10])
+                        .style(primary_button(p))
+                        .on_press(Message::InstallSpecificModrinthVersion {
+                            project_id: hit.project_id.clone(),
+                            title: hit.title.clone(),
+                            version_id: v.id.clone(),
+                        })
+                };
+                ver_list = ver_list.push(
+                    container(
+                        row![
+                            column![
+                                text(format!("{} ({})", v.name, v.version_number))
+                                    .size(12)
+                                    .color(p.text),
+                                text(format!("MC: {gv_summary}  •  {loaders_summary}"))
+                                    .size(11)
+                                    .color(p.text_muted),
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                            btn,
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(subtle_box(p)),
+                );
+            }
+        }
+
+        container(
+            column![
+                row![
+                    text(format!(
+                        "{}: {}",
+                        i18n.t("Versions for", "Các phiên bản của"),
+                        hit.title
+                    ))
+                    .size(14)
+                    .color(p.text)
+                    .width(Length::Fill),
+                    button(text(i18n.t("Close", "Đóng")).size(11))
+                        .padding([4, 10])
+                        .style(secondary_button(p))
+                        .on_press(Message::CloseVersionInspector),
+                ]
+                .align_y(Alignment::Center),
+                scrollable(ver_list).height(Length::Fixed(190.0)),
+            ]
+            .spacing(8),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(card_style(p))
+        .into()
+    });
 
     // Results list
     let mut results_col = column![].spacing(10).width(Length::Fill);
@@ -99,9 +253,12 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     if app.modrinth_loading && app.modrinth_hits.is_empty() {
         results_col = results_col.push(
             container(
-                text("Đang tải dữ liệu từ Modrinth API v2...")
-                    .size(14)
-                    .color(p.text_muted),
+                text(i18n.t(
+                    "Loading results from Modrinth API v2...",
+                    "Đang tải dữ liệu từ Modrinth API v2...",
+                ))
+                .size(14)
+                .color(p.text_muted),
             )
             .padding(24)
             .width(Length::Fill)
@@ -110,9 +267,12 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     } else if app.modrinth_hits.is_empty() {
         results_col = results_col.push(
             container(
-                text("Không tìm thấy kết quả nào. Hãy thử tắt bộ lọc phiên bản hoặc đổi từ khóa.")
-                    .size(14)
-                    .color(p.text_muted),
+                text(i18n.t(
+                    "No results found. Try disabling the version filter or changing your keywords.",
+                    "Không tìm thấy kết quả nào. Hãy thử tắt bộ lọc phiên bản hoặc đổi từ khóa.",
+                ))
+                .size(14)
+                .color(p.text_muted),
             )
             .padding(24)
             .width(Length::Fill)
@@ -140,30 +300,49 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             }
 
             let install_label = if is_installing {
-                "Đang cài..."
+                i18n.t("Installing...", "Đang cài...")
             } else if is_installed {
-                "Đã cài"
+                i18n.t("Installed", "Đã cài")
             } else if app.modrinth_type == ProjectType::Modpack {
-                "Cài Modpack"
+                i18n.t("Install Modpack", "Cài Modpack")
             } else {
-                "Cài đặt"
+                i18n.t("Install", "Cài đặt")
             };
 
             let action_btn = if is_installing {
                 button(text(install_label).size(13))
-                    .padding([9, 16])
+                    .padding([8, 14])
                     .style(secondary_button(p))
             } else if is_installed {
                 button(text(install_label).size(13))
-                    .padding([9, 16])
+                    .padding([8, 14])
                     .style(secondary_button(p))
                     .on_press(Message::ModrinthInstallHit(hit.clone()))
             } else {
                 button(text(install_label).size(13))
-                    .padding([9, 16])
+                    .padding([8, 14])
                     .style(primary_button(p))
                     .on_press(Message::ModrinthInstallHit(hit.clone()))
             };
+
+            let web_url = format!("https://modrinth.com/{}/{}", hit.project_type, hit.slug);
+            let mut right_actions = row![].spacing(6).align_y(Alignment::Center);
+            if app.modrinth_type != ProjectType::Modpack {
+                right_actions = right_actions.push(
+                    button(text(i18n.t("Versions", "Phiên bản")).size(12))
+                        .padding([8, 10])
+                        .style(secondary_button(p))
+                        .on_press(Message::InspectModrinthVersions(hit.clone())),
+                );
+            }
+            right_actions = right_actions
+                .push(
+                    button(text(i18n.t("Web", "Web")).size(12))
+                        .padding([8, 10])
+                        .style(secondary_button(p))
+                        .on_press(Message::OpenUrl(web_url)),
+                )
+                .push(action_btn);
 
             let icon_key = format!("mod_{}", hit.project_id);
             let thumb: Element<'a, Message> = if let Some(handle) = app.image_cache.get(&icon_key) {
@@ -194,10 +373,17 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     column![
                         row![
                             text(&hit.title).size(16).color(p.text),
-                            text(format!("bởi {}", hit.author))
+                            text(format!("{} {}", i18n.t("by", "bởi"), hit.author))
                                 .size(12)
                                 .color(p.text_muted),
-                            neutral_tag(format!("{} tải", format_downloads(hit.downloads)), p),
+                            neutral_tag(
+                                format!(
+                                    "{} {}",
+                                    format_downloads(hit.downloads),
+                                    i18n.t("downloads", "tải")
+                                ),
+                                p
+                            ),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
@@ -206,9 +392,9 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     ]
                     .spacing(6)
                     .width(Length::Fill),
-                    action_btn,
+                    right_actions,
                 ]
-                .spacing(14)
+                .spacing(12)
                 .align_y(Alignment::Center),
             )
             .padding(14)
@@ -222,7 +408,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let current_page = (app.modrinth_offset / 24) + 1;
     let total_pages = app.modrinth_total.div_ceil(24).max(1);
     let prev_btn = {
-        let b = button(text("Trang trước").size(12))
+        let b = button(text(i18n.t("Previous", "Trang trước")).size(12))
             .padding([7, 14])
             .style(secondary_button(p));
         if app.modrinth_offset >= 24 && !app.modrinth_loading {
@@ -232,7 +418,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         }
     };
     let next_btn = {
-        let b = button(text("Trang sau").size(12))
+        let b = button(text(i18n.t("Next", "Trang sau")).size(12))
             .padding([7, 14])
             .style(secondary_button(p));
         if app.modrinth_offset + 24 < app.modrinth_total && !app.modrinth_loading {
@@ -244,22 +430,23 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let pager = row![
         prev_btn,
         container("").width(Length::Fill),
-        text(format!("Trang {current_page} / {total_pages}"))
-            .size(12)
-            .color(p.text_muted),
+        text(format!(
+            "{} {current_page} / {total_pages}",
+            i18n.t("Page", "Trang")
+        ))
+        .size(12)
+        .color(p.text_muted),
         container("").width(Length::Fill),
         next_btn,
     ]
     .align_y(Alignment::Center)
     .spacing(12);
 
-    column![
-        header,
-        search_bar,
-        scrollable(results_col).height(Length::Fill),
-        pager,
-    ]
-    .spacing(12)
-    .height(Length::Fill)
-    .into()
+    let mut page = column![header, search_bar].spacing(12).height(Length::Fill);
+    if let Some(drawer) = version_drawer {
+        page = page.push(drawer);
+    }
+    page.push(scrollable(results_col).height(Length::Fill))
+        .push(pager)
+        .into()
 }

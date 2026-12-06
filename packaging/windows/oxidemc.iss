@@ -26,6 +26,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\..\target\x86_64-pc-windows-msvc\release\oxidemc.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\target\x86_64-pc-windows-msvc\release\oxidemc_native.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\oxide-companion-mod\build\oxide-companion.jar"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 

@@ -30,7 +30,7 @@ impl Account {
         let username = username.into().trim().to_string();
         if username.is_empty() || username.len() > 24 {
             return Err(CoreError::Auth(
-                "Tên người chơi Offline phải từ 1 đến 24 ký tự".to_string(),
+                "Offline username must be 1 to 24 characters long".to_string(),
             ));
         }
         if !username
@@ -38,8 +38,7 @@ impl Account {
             .all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
             return Err(CoreError::Auth(
-                "Tên người chơi chỉ được chứa chữ cái ASCII, chữ số và dấu gạch dưới (_)"
-                    .to_string(),
+                "Username may only contain ASCII letters, digits, and underscores (_)".to_string(),
             ));
         }
 

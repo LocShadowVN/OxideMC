@@ -11,8 +11,8 @@
 
 ## Key Features
 
-- **100% Pure Rust Stack**:
-  - **Native GUI (`oxidemc-ui`)**: Built with `iced 0.14` (`wgpu` GPU renderer + `tiny-skia` software fallback), native Wayland / X11 / Windows / macOS support, Dark Slate + Emerald & Light themes.
+- **100% Pure Rust Stack & Multi-Language UI**:
+  - **Native GUI (`oxidemc-ui`)**: Built with `iced 0.14` (`wgpu` GPU renderer + `tiny-skia` software fallback), native Wayland / X11 / Windows / macOS support, Neutral Graphite Dark & Light themes, and live **English (default) / Vietnamese** language switching in Settings.
   - **Pure-Rust Networking & Archives**: `reqwest 0.13` with `rustls` (zero system OpenSSL linkage), pure-Rust `zip`, `flate2` (`rust_backend`), and `tar`.
   - **Sandboxed Scripting (`oxidemc-script`)**: Embedded `rhai 1.27` automation engine with operation-count limits to prevent runaway scripts.
 - **Minecraft 26.x & Java 25 Ready**:

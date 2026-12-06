@@ -29,6 +29,14 @@ impl ModLoader {
         ModLoader::Forge,
     ];
 
+    /// Loaders directly launchable without external installer patching.
+    pub const SUPPORTED: &'static [ModLoader] = &[
+        ModLoader::Oxide,
+        ModLoader::Fabric,
+        ModLoader::Quilt,
+        ModLoader::Vanilla,
+    ];
+
     pub fn display_name(&self) -> &'static str {
         match self {
             ModLoader::Oxide => "Oxide (Ultra-FPS)",
@@ -139,6 +147,12 @@ pub struct Instance {
     pub max_ram_mb: Option<u32>,
     pub jvm_args: Option<String>,
     pub java_path: Option<PathBuf>,
+    #[serde(default)]
+    pub window_width: Option<u32>,
+    #[serde(default)]
+    pub window_height: Option<u32>,
+    #[serde(default)]
+    pub fullscreen: bool,
     pub icon: Option<String>,
     pub created_at: DateTime<Utc>,
     pub last_played: Option<DateTime<Utc>>,
@@ -180,6 +194,9 @@ impl Instance {
             max_ram_mb: None,
             jvm_args: None,
             java_path: None,
+            window_width: None,
+            window_height: None,
+            fullscreen: false,
             icon: None,
             created_at: Utc::now(),
             last_played: None,
@@ -359,9 +376,7 @@ impl<'a> InstanceManager<'a> {
         let dir = instance.content_dir(self.paths, kind);
         let src = dir.join(filename);
         if !src.exists() {
-            return Err(CoreError::NotFound(format!(
-                "Không tìm thấy tệp {filename}"
-            )));
+            return Err(CoreError::NotFound(format!("File not found: {filename}")));
         }
         let new_name = if let Some(stripped) = filename.strip_suffix(".disabled") {
             stripped.to_string()
@@ -478,7 +493,7 @@ impl<'a> InstanceManager<'a> {
     pub fn restore_backup(&self, instance: &Instance, backup_zip: &Path) -> CoreResult<PathBuf> {
         if !backup_zip.is_file() {
             return Err(CoreError::NotFound(format!(
-                "Không tìm thấy tệp sao lưu: {}",
+                "Backup archive not found: {}",
                 backup_zip.display()
             )));
         }
@@ -540,6 +555,9 @@ impl<'a> InstanceManager<'a> {
         cloned.max_ram_mb = src.max_ram_mb;
         cloned.jvm_args = src.jvm_args.clone();
         cloned.java_path = src.java_path.clone();
+        cloned.window_width = src.window_width;
+        cloned.window_height = src.window_height;
+        cloned.fullscreen = src.fullscreen;
         cloned.oxide_boost = src.oxide_boost;
         cloned.tracked_files = src.tracked_files.clone();
 
@@ -574,7 +592,7 @@ impl<'a> InstanceManager<'a> {
         };
         if !target_dir.exists() {
             return Err(CoreError::NotFound(format!(
-                "Không tìm thấy thư mục thế giới để sao lưu: {}",
+                "World directory not found for backup: {}",
                 target_dir.display()
             )));
         }

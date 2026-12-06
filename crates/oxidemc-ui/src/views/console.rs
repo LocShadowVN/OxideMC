@@ -7,20 +7,34 @@ use iced::{Alignment, Color, Element, Font, Length};
 use oxidemc_core::minecraft::LogLevel;
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
+    let i18n = app.i18n();
     let header = row![
         column![
-            text("Console Log Realtime").size(24).color(p.text),
-            text("Theo dõi trực tiếp stdout/stderr của Minecraft, tiến trình tải mod và đầu ra Rhai script.")
-                .size(13)
-                .color(p.text_muted),
+            text(i18n.t("Realtime Console", "Console Log Realtime"))
+                .size(24)
+                .color(p.text),
+            text(i18n.t(
+                "Live Minecraft stdout/stderr stream, download telemetry, and Rhai script output.",
+                "Theo dõi trực tiếp stdout/stderr của Minecraft, tiến trình tải mod và đầu ra Rhai script."
+            ))
+            .size(13)
+            .color(p.text_muted),
         ]
         .spacing(4)
         .width(Length::Fill),
-        button(text("Phân tích Crash").size(12))
+        button(text(i18n.t("Analyze Crash", "Phân tích Crash")).size(12))
             .padding([7, 12])
             .style(secondary_button(p))
             .on_press(Message::AnalyzeCrashNow),
-        button(text("Xóa Console").size(12))
+        button(text(i18n.t("Open Crash Report", "Mở Crash Report")).size(12))
+            .padding([7, 12])
+            .style(secondary_button(p))
+            .on_press(Message::OpenLatestCrashReport),
+        button(text(i18n.t("Copy Logs", "Sao chép Log")).size(12))
+            .padding([7, 12])
+            .style(secondary_button(p))
+            .on_press(Message::CopyConsoleLogs),
+        button(text(i18n.t("Clear", "Xóa Console")).size(12))
             .padding([7, 12])
             .style(danger_button(p))
             .on_press(Message::ClearConsole),
@@ -29,7 +43,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     .align_y(Alignment::Center);
 
     let filters: &[(LogFilter, &str)] = &[
-        (LogFilter::All, "Tất cả"),
+        (LogFilter::All, i18n.t("All", "Tất cả")),
         (LogFilter::System, "OxideMC"),
         (LogFilter::Info, "INFO"),
         (LogFilter::Warn, "WARN"),
@@ -50,12 +64,15 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let toolbar = container(
         row![
             filter_row,
-            text_input("Lọc theo từ khóa trong log...", &app.console_search)
-                .on_input(Message::ConsoleSearchChanged)
-                .style(input_style(p))
-                .padding(8)
-                .width(Length::Fill),
-            text(format!("{} dòng", app.logs.len()))
+            text_input(
+                i18n.t("Filter logs by keyword...", "Lọc theo từ khóa trong log..."),
+                &app.console_search
+            )
+            .on_input(Message::ConsoleSearchChanged)
+            .style(input_style(p))
+            .padding(8)
+            .width(Length::Fill),
+            text(format!("{} {}", app.logs.len(), i18n.t("lines", "dòng")))
                 .size(12)
                 .color(p.text_muted),
         ]
@@ -115,19 +132,35 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     if let Some(diag) = &app.crash_diagnosis {
         let diag_card = container(
             column![
-                text(format!("Chẩn đoán Crash tự động: {}", diag.title))
-                    .size(14)
-                    .color(p.danger),
-                text(format!("Nguyên nhân: {}", diag.cause))
-                    .size(12)
-                    .color(p.text),
-                text(format!("Gợi ý khắc phục: {}", diag.suggestion))
-                    .size(12)
-                    .color(p.accent),
-                text(format!("Log gốc: {}", diag.matched_line))
-                    .font(Font::MONOSPACE)
-                    .size(11)
-                    .color(p.text_muted),
+                text(format!(
+                    "{}: {}",
+                    i18n.t("Automatic Crash Diagnosis", "Chẩn đoán Crash tự động"),
+                    diag.title
+                ))
+                .size(14)
+                .color(p.danger),
+                text(format!(
+                    "{}: {}",
+                    i18n.t("Cause", "Nguyên nhân"),
+                    diag.cause
+                ))
+                .size(12)
+                .color(p.text),
+                text(format!(
+                    "{}: {}",
+                    i18n.t("Suggested Fix", "Gợi ý khắc phục"),
+                    diag.suggestion
+                ))
+                .size(12)
+                .color(p.accent),
+                text(format!(
+                    "{}: {}",
+                    i18n.t("Matched Log", "Log gốc"),
+                    diag.matched_line
+                ))
+                .font(Font::MONOSPACE)
+                .size(11)
+                .color(p.text_muted),
             ]
             .spacing(4),
         )

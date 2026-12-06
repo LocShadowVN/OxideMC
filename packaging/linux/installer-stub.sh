@@ -18,6 +18,9 @@ tail -n +"$ARCHIVE_LINE" "$0" | tar -xz -C "$TMP_DIR"
 
 install -m 0755 "$TMP_DIR/oxidemc" "$BIN_DIR/oxidemc"
 install -m 0644 "$TMP_DIR/liboxidemc_native.so" "$LIB_DIR/liboxidemc_native.so"
+if [ -f "$TMP_DIR/oxide-companion.jar" ]; then
+  install -m 0644 "$TMP_DIR/oxide-companion.jar" "$LIB_DIR/oxide-companion.jar"
+fi
 install -m 0644 "$TMP_DIR/oxidemc.svg" "$ICON_DIR/oxidemc.svg"
 
 sed "s|Exec=/usr/bin/oxidemc|Exec=$BIN_DIR/oxidemc|" "$TMP_DIR/oxidemc.desktop" > "$APP_DIR/oxidemc.desktop"

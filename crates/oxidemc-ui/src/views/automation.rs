@@ -1,4 +1,5 @@
 use crate::app::{Message, OxideApp, VisualActionKind};
+use crate::i18n::Labeled;
 use crate::theme::{
     Palette, card_style, danger_button, input_style, nav_button, primary_button, secondary_button,
     subtle_box,
@@ -11,16 +12,22 @@ use iced::{Alignment, Color, Element, Font, Length};
 use oxidemc_script::ScriptHook;
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
+    let i18n = app.i18n();
+    let lang = app.lang();
+
     let header = row![
         column![
             text("Automation (Rhai)").size(22).color(p.text),
-            text("Tự động hóa backup, cập nhật mod, cấu hình và đồng bộ qua hook sự kiện.")
-                .size(12)
-                .color(p.text_muted),
+            text(i18n.t(
+                "Automate backups, mod updates, options.txt tuning, and sync workflows via lifecycle hooks.",
+                "Tự động hóa backup, cập nhật mod, cấu hình và đồng bộ qua hook sự kiện."
+            ))
+            .size(12)
+            .color(p.text_muted),
         ]
         .spacing(2)
         .width(Length::Fill),
-        button(text("Tạo Script").size(13))
+        button(text(i18n.t("+ New Script", "+ Tạo Script")).size(13))
             .padding([8, 14])
             .style(primary_button(p))
             .on_press(Message::NewScript),
@@ -29,9 +36,13 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     .spacing(12);
 
     // Left sidebar inside Automation Studio: Saved scripts + Template library
-    let mut left_col = column![text("Kịch bản của bạn").size(14).color(p.text),]
-        .spacing(8)
-        .width(Length::Fill);
+    let mut left_col = column![
+        text(i18n.t("Your Scripts", "Kịch bản của bạn"))
+            .size(14)
+            .color(p.text),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
 
     for s in &app.script_store.scripts {
         let selected = app.selected_script_id.as_deref() == Some(s.id.as_str());
@@ -59,9 +70,11 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         left_col = left_col.push(row_item);
     }
 
-    left_col = left_col
-        .push(divider(p))
-        .push(text("Thư viện Mẫu (1-Click)").size(14).color(p.text));
+    left_col = left_col.push(divider(p)).push(
+        text(i18n.t("Template Library (1-Click)", "Thư viện Mẫu (1-Click)"))
+            .size(14)
+            .color(p.text),
+    );
 
     for (idx, tpl) in app.templates.iter().enumerate() {
         left_col = left_col.push(
@@ -69,7 +82,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 column![
                     text(&tpl.name).size(12).color(p.text),
                     text(&tpl.description).size(11).color(p.text_muted),
-                    button(text("+ Dùng mẫu này").size(11))
+                    button(text(i18n.t("+ Use Template", "+ Dùng mẫu này")).size(11))
                         .padding([4, 10])
                         .style(secondary_button(p))
                         .on_press(Message::ImportTemplate(idx)),
@@ -90,7 +103,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
 
     // Right pane: Script Editor + Visual Builder + Execution Output
     let right_pane: Element<'a, Message> = if let Some(script) = app.selected_script() {
-        let mut target_options = vec!["Tất cả Instance".to_string()];
+        let all_inst_label = i18n.t("All Instances", "Tất cả Instance").to_string();
+        let mut target_options = vec![all_inst_label.clone()];
         for inst in &app.instances {
             target_options.push(inst.name.clone());
         }
@@ -103,20 +117,24 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     .find(|i| i.id == tid)
                     .map(|i| i.name.clone())
             })
-            .unwrap_or_else(|| "Tất cả Instance".to_string());
+            .unwrap_or(all_inst_label);
+
+        let hook_options: Vec<Labeled<ScriptHook>> = ScriptHook::ALL
+            .iter()
+            .map(|&h| Labeled::new(h, h.label(lang)))
+            .collect();
+        let selected_hook = Some(Labeled::new(script.hook, script.hook.label(lang)));
 
         let meta_bar = column![
             row![
-                text_input("Tên kịch bản...", &script.name)
+                text_input(i18n.t("Script name...", "Tên kịch bản..."), &script.name)
                     .on_input(Message::ScriptNameChanged)
                     .style(input_style(p))
                     .padding(8)
                     .width(Length::Fill),
-                pick_list(
-                    ScriptHook::ALL,
-                    Some(script.hook),
-                    Message::ScriptHookSelected
-                )
+                pick_list(hook_options, selected_hook, |item| {
+                    Message::ScriptHookSelected(item.value)
+                })
                 .width(Length::Fixed(240.0)),
                 pick_list(
                     target_options,
@@ -128,14 +146,17 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             .spacing(8)
             .align_y(Alignment::Center),
             row![
-                text_input("Mô tả ngắn...", &script.description)
-                    .on_input(Message::ScriptDescChanged)
-                    .style(input_style(p))
-                    .padding(8)
-                    .width(Length::Fill),
+                text_input(
+                    i18n.t("Short description...", "Mô tả ngắn..."),
+                    &script.description
+                )
+                .on_input(Message::ScriptDescChanged)
+                .style(input_style(p))
+                .padding(8)
+                .width(Length::Fill),
                 button(
                     text(if app.show_visual_builder {
-                        "Ẩn Visual Builder"
+                        i18n.t("Hide Visual Builder", "Ẩn Visual Builder")
                     } else {
                         "Visual Builder"
                     })
@@ -144,22 +165,22 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 .padding([7, 12])
                 .style(secondary_button(p))
                 .on_press(Message::ToggleVisualBuilder),
-                button(text("Lưu").size(12))
+                button(text(i18n.t("Save", "Lưu")).size(12))
                     .padding([7, 14])
                     .style(secondary_button(p))
                     .on_press(Message::SaveCurrentScript),
                 button(
                     text(if app.script_running {
-                        "Đang chạy..."
+                        i18n.t("Running...", "Đang chạy...")
                     } else {
-                        "Chạy"
+                        i18n.t("Run", "Chạy")
                     })
                     .size(12)
                 )
                 .padding([7, 14])
                 .style(primary_button(p))
                 .on_press(Message::RunCurrentScript),
-                button(text("Xóa").size(12))
+                button(text(i18n.t("Delete", "Xóa")).size(12))
                     .padding([8, 12])
                     .style(danger_button(p))
                     .on_press(Message::DeleteCurrentScript),
@@ -176,9 +197,12 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         }
 
         let api_hint = container(
-            text("API Rhai có sẵn: mc.log(s) • mc.backup_worlds() • mc.install_mod(slug) • mc.update_mods() • mc.enable_mod(f) • mc.disable_mod(f) • mc.set_ram(min, max) • mc.set_jvm_args(s) • mc.write_option(file, k, v) • mc.sync_dir(src, dst) • mc.http_get_json(url)  |  Biến: INSTANCE_NAME, MC_VERSION, LOADER, HOOK")
-                .size(11)
-                .color(p.text_muted),
+            text(i18n.t(
+                "Rhai API: mc.log(s) • mc.backup_worlds() • mc.install_mod(slug) • mc.update_mods() • mc.enable_mod(f) • mc.disable_mod(f) • mc.set_ram(min, max) • mc.set_jvm_args(s) • mc.write_option(file, k, v) • mc.sync_dir(src, dst) • mc.http_get_json(url)  |  Vars: INSTANCE_NAME, MC_VERSION, LOADER, HOOK",
+                "API Rhai có sẵn: mc.log(s) • mc.backup_worlds() • mc.install_mod(slug) • mc.update_mods() • mc.enable_mod(f) • mc.disable_mod(f) • mc.set_ram(min, max) • mc.set_jvm_args(s) • mc.write_option(file, k, v) • mc.sync_dir(src, dst) • mc.http_get_json(url)  |  Biến: INSTANCE_NAME, MC_VERSION, LOADER, HOOK"
+            ))
+            .size(11)
+            .color(p.text_muted),
         )
         .padding([6, 10])
         .width(Length::Fill)
@@ -196,13 +220,17 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         if let Some(res) = &app.last_script_result {
             let status_pill = if res.success {
                 pill(
-                    format!("THÀNH CÔNG ({} ms)", res.duration_ms),
+                    format!(
+                        "{} ({} ms)",
+                        i18n.t("SUCCESS", "THÀNH CÔNG"),
+                        res.duration_ms
+                    ),
                     Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.2),
                     p.accent,
                 )
             } else {
                 pill(
-                    format!("LỖI ({} ms)", res.duration_ms),
+                    format!("{} ({} ms)", i18n.t("FAILED", "LỖI"), res.duration_ms),
                     Color::from_rgba(p.danger.r, p.danger.g, p.danger.b, 0.2),
                     p.danger,
                 )
@@ -222,19 +250,26 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             }
             if res.logs.is_empty() && res.error.is_none() {
                 out_lines = out_lines.push(
-                    text("(Kịch bản chạy xong, không có output log)")
-                        .size(12)
-                        .color(p.text_muted),
+                    text(i18n.t(
+                        "(Script finished with no log output)",
+                        "(Kịch bản chạy xong, không có output log)",
+                    ))
+                    .size(12)
+                    .color(p.text_muted),
                 );
             }
 
             let out_panel = container(
                 column![
                     row![
-                        text(format!("Kết quả chạy: {}", res.script_name))
-                            .size(13)
-                            .color(p.text)
-                            .width(Length::Fill),
+                        text(format!(
+                            "{}: {}",
+                            i18n.t("Execution Output", "Kết quả chạy"),
+                            res.script_name
+                        ))
+                        .size(13)
+                        .color(p.text)
+                        .width(Length::Fill),
                         status_pill,
                     ]
                     .align_y(Alignment::Center),
@@ -257,9 +292,12 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             .into()
     } else {
         container(
-            text("Chọn một kịch bản ở cột trái hoặc bấm '+ Tạo Script mới'.")
-                .size(15)
-                .color(p.text_muted),
+            text(i18n.t(
+                "Select a script on the left or click '+ New Script'.",
+                "Chọn một kịch bản ở cột trái hoặc bấm '+ Tạo Script'.",
+            ))
+            .size(15)
+            .color(p.text_muted),
         )
         .width(Length::Fill)
         .height(Length::Fill)
@@ -286,12 +324,19 @@ fn visual_builder_panel<'a>(
     script: &'a oxidemc_script::AutomationScript,
     p: Palette,
 ) -> Element<'a, Message> {
+    let i18n = app.i18n();
+    let lang = app.lang();
+
+    let kind_options: Vec<Labeled<VisualActionKind>> = VisualActionKind::ALL
+        .iter()
+        .map(|&k| Labeled::new(k, k.label(lang)))
+        .collect();
+    let selected_kind = Some(Labeled::new(app.visual_kind, app.visual_kind.label(lang)));
+
     let mut arg_inputs = row![
-        pick_list(
-            VisualActionKind::ALL,
-            Some(app.visual_kind),
-            Message::VisualActionKindSelected
-        )
+        pick_list(kind_options, selected_kind, |item| {
+            Message::VisualActionKindSelected(item.value)
+        })
         .width(Length::Fixed(240.0)),
     ]
     .spacing(8)
@@ -300,25 +345,37 @@ fn visual_builder_panel<'a>(
     match app.visual_kind {
         VisualActionKind::BackupWorlds => {
             arg_inputs = arg_inputs.push(
-                text_input("Tên world (để trống = backup tất cả)", &app.visual_arg1)
-                    .on_input(Message::VisualArg1Changed)
-                    .style(input_style(p))
-                    .padding(7)
-                    .width(Length::Fill),
+                text_input(
+                    i18n.t(
+                        "World name (leave blank = backup all)",
+                        "Tên world (để trống = backup tất cả)",
+                    ),
+                    &app.visual_arg1,
+                )
+                .on_input(Message::VisualArg1Changed)
+                .style(input_style(p))
+                .padding(7)
+                .width(Length::Fill),
             );
         }
         VisualActionKind::UpdateAllMods => {
             arg_inputs = arg_inputs.push(
-                text("Tự động cập nhật toàn bộ mod Modrinth tương thích.")
-                    .size(12)
-                    .color(p.text_muted)
-                    .width(Length::Fill),
+                text(i18n.t(
+                    "Automatically updates all compatible Modrinth mods.",
+                    "Tự động cập nhật toàn bộ mod Modrinth tương thích.",
+                ))
+                .size(12)
+                .color(p.text_muted)
+                .width(Length::Fill),
             );
         }
         VisualActionKind::InstallModrinthMod => {
             arg_inputs = arg_inputs.push(
                 text_input(
-                    "Modrinth slug (VD: sodium, lithium, iris)",
+                    i18n.t(
+                        "Modrinth slug (e.g. sodium, lithium, iris)",
+                        "Modrinth slug (VD: sodium, lithium, iris)",
+                    ),
                     &app.visual_arg1,
                 )
                 .on_input(Message::VisualArg1Changed)
@@ -330,11 +387,17 @@ fn visual_builder_panel<'a>(
         VisualActionKind::ToggleMod => {
             arg_inputs = arg_inputs
                 .push(
-                    text_input("Tên tệp mod (VD: sodium.jar)", &app.visual_arg1)
-                        .on_input(Message::VisualArg1Changed)
-                        .style(input_style(p))
-                        .padding(7)
-                        .width(Length::Fill),
+                    text_input(
+                        i18n.t(
+                            "Mod filename (e.g. sodium.jar)",
+                            "Tên tệp mod (VD: sodium.jar)",
+                        ),
+                        &app.visual_arg1,
+                    )
+                    .on_input(Message::VisualArg1Changed)
+                    .style(input_style(p))
+                    .padding(7)
+                    .width(Length::Fill),
                 )
                 .push(
                     text_input("true / false", &app.visual_arg2)
@@ -347,14 +410,14 @@ fn visual_builder_panel<'a>(
         VisualActionKind::SetRam => {
             arg_inputs = arg_inputs
                 .push(
-                    text_input("Min MB (VD: 2048)", &app.visual_arg1)
+                    text_input("Min MB (e.g. 2048)", &app.visual_arg1)
                         .on_input(Message::VisualArg1Changed)
                         .style(input_style(p))
                         .padding(7)
                         .width(Length::Fixed(140.0)),
                 )
                 .push(
-                    text_input("Max MB (VD: 4096)", &app.visual_arg2)
+                    text_input("Max MB (e.g. 4096)", &app.visual_arg2)
                         .on_input(Message::VisualArg2Changed)
                         .style(input_style(p))
                         .padding(7)
@@ -363,7 +426,7 @@ fn visual_builder_panel<'a>(
         }
         VisualActionKind::SetJvmArgs => {
             arg_inputs = arg_inputs.push(
-                text_input("JVM Flags (VD: -XX:+UseG1GC)", &app.visual_arg1)
+                text_input("JVM Flags (e.g. -XX:+UseG1GC)", &app.visual_arg1)
                     .on_input(Message::VisualArg1Changed)
                     .style(input_style(p))
                     .padding(7)
@@ -397,33 +460,42 @@ fn visual_builder_panel<'a>(
         VisualActionKind::SyncDirectory => {
             arg_inputs = arg_inputs
                 .push(
-                    text_input("Thư mục nguồn", &app.visual_arg1)
-                        .on_input(Message::VisualArg1Changed)
-                        .style(input_style(p))
-                        .padding(7)
-                        .width(Length::Fill),
-                )
-                .push(
-                    text_input("Thư mục đích (VD: config)", &app.visual_arg2)
-                        .on_input(Message::VisualArg2Changed)
-                        .style(input_style(p))
-                        .padding(7)
-                        .width(Length::Fixed(160.0)),
-                );
-        }
-        VisualActionKind::LogMessage => {
-            arg_inputs = arg_inputs.push(
-                text_input("Nội dung thông báo log...", &app.visual_arg1)
+                    text_input(
+                        i18n.t("Source directory", "Thư mục nguồn"),
+                        &app.visual_arg1,
+                    )
                     .on_input(Message::VisualArg1Changed)
                     .style(input_style(p))
                     .padding(7)
                     .width(Length::Fill),
+                )
+                .push(
+                    text_input(
+                        i18n.t("Target folder (e.g. config)", "Thư mục đích (VD: config)"),
+                        &app.visual_arg2,
+                    )
+                    .on_input(Message::VisualArg2Changed)
+                    .style(input_style(p))
+                    .padding(7)
+                    .width(Length::Fixed(160.0)),
+                );
+        }
+        VisualActionKind::LogMessage => {
+            arg_inputs = arg_inputs.push(
+                text_input(
+                    i18n.t("Log message content...", "Nội dung thông báo log..."),
+                    &app.visual_arg1,
+                )
+                .on_input(Message::VisualArg1Changed)
+                .style(input_style(p))
+                .padding(7)
+                .width(Length::Fill),
             );
         }
     }
 
     arg_inputs = arg_inputs.push(
-        button(text("+ Thêm bước").size(12))
+        button(text(i18n.t("+ Add Step", "+ Thêm bước")).size(12))
             .padding([7, 12])
             .style(primary_button(p))
             .on_press(Message::AddVisualAction),
@@ -432,19 +504,22 @@ fn visual_builder_panel<'a>(
     let mut steps_col = column![].spacing(4);
     if script.visual_actions.is_empty() {
         steps_col = steps_col.push(
-            text("Chưa có bước trực quan nào. Thêm hành động ở trên rồi bấm 'Sinh mã Rhai'!")
-                .size(12)
-                .color(p.text_muted),
+            text(i18n.t(
+                "No visual steps yet. Add actions above and click 'Generate Rhai'!",
+                "Chưa có bước trực quan nào. Thêm hành động ở trên rồi bấm 'Sinh mã Rhai'!",
+            ))
+            .size(12)
+            .color(p.text_muted),
         );
     } else {
         for (i, act) in script.visual_actions.iter().enumerate() {
             steps_col = steps_col.push(
                 row![
-                    text(format!("{}. {}", i + 1, act.summary()))
+                    text(format!("{}. {}", i + 1, act.summary_localized(lang)))
                         .size(12)
                         .color(p.text)
                         .width(Length::Fill),
-                    button(text("Xóa").size(11))
+                    button(text(i18n.t("Remove", "Xóa")).size(11))
                         .padding([2, 7])
                         .style(danger_button(p))
                         .on_press(Message::RemoveVisualAction(i)),
@@ -458,11 +533,14 @@ fn visual_builder_panel<'a>(
     container(
         column![
             row![
-                text("Visual Rule Builder (Không cần viết code)")
-                    .size(13)
-                    .color(p.accent)
-                    .width(Length::Fill),
-                button(text("Sinh mã Rhai").size(12))
+                text(i18n.t(
+                    "Visual Rule Builder (No-Code)",
+                    "Visual Rule Builder (Không cần viết code)"
+                ))
+                .size(13)
+                .color(p.accent)
+                .width(Length::Fill),
+                button(text(i18n.t("Generate Rhai", "Sinh mã Rhai")).size(12))
                     .padding([6, 12])
                     .style(primary_button(p))
                     .on_press(Message::CompileVisualToCode),

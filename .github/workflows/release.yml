@@ -52,6 +52,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config libxkbcommon-dev libwayland-dev libasound2-dev libfontconfig1-dev dpkg-dev
 
+      - name: Set up Temurin Java 25 for Companion Mod build
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Build Oxide Companion Mod (.jar, Java 25 FFM ABI v2)
+        shell: bash
+        run: sh oxide-companion-mod/build.sh
+
       - name: Build optimized release launcher & Rust FFM native library
         run: cargo build --release --locked --target ${{ matrix.target }} -p oxidemc-ui -p oxidemc-native
 
@@ -73,6 +83,7 @@ jobs:
 
           install -m 0755 "target/${{ matrix.target }}/release/oxidemc" "$PKG_DIR/usr/bin/oxidemc"
           install -m 0644 "target/${{ matrix.target }}/release/liboxidemc_native.so" "$PKG_DIR/usr/lib/oxidemc/liboxidemc_native.so"
+          install -m 0644 "oxide-companion-mod/build/oxide-companion.jar" "$PKG_DIR/usr/lib/oxidemc/oxide-companion.jar"
           install -m 0644 packaging/debian/oxidemc.desktop "$PKG_DIR/usr/share/applications/oxidemc.desktop"
           install -m 0644 assets/oxidemc.svg "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/oxidemc.svg"
           install -m 0644 LICENSE "$PKG_DIR/usr/share/doc/oxidemc/copyright"
@@ -116,6 +127,7 @@ jobs:
           mkdir -p "$STAGE_SH"
           cp "target/${{ matrix.target }}/release/oxidemc" "$STAGE_SH/"
           cp "target/${{ matrix.target }}/release/liboxidemc_native.so" "$STAGE_SH/"
+          cp "oxide-companion-mod/build/oxide-companion.jar" "$STAGE_SH/"
           cp packaging/debian/oxidemc.desktop "$STAGE_SH/"
           cp assets/oxidemc.svg "$STAGE_SH/"
           tar -C "$STAGE_SH" -czf dist/payload.tar.gz .
@@ -154,6 +166,7 @@ jobs:
 
           install -m 0755 "target/${{ matrix.target }}/release/oxidemc" "$APP_ROOT/Contents/MacOS/oxidemc"
           install -m 0644 "target/${{ matrix.target }}/release/liboxidemc_native.dylib" "$APP_ROOT/Contents/MacOS/liboxidemc_native.dylib"
+          install -m 0644 "oxide-companion-mod/build/oxide-companion.jar" "$APP_ROOT/Contents/Resources/oxide-companion.jar"
           install -m 0644 assets/oxidemc.svg "$APP_ROOT/Contents/Resources/oxidemc.svg"
 
           cat > "$APP_ROOT/Contents/Info.plist" <<EOF

@@ -3299,12 +3299,14 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-boost"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
+ "hex",
  "oxidemc-core",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tracing",
@@ -3312,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3338,11 +3340,11 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-native"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "oxidemc-script"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3361,7 +3363,7 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-ui"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "chrono",

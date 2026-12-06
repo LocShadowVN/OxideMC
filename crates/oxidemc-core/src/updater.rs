@@ -142,7 +142,7 @@ pub async fn download_update_installer(
 ) -> CoreResult<PathBuf> {
     let (Some(name), Some(url)) = (&info.asset_name, &info.asset_url) else {
         return Err(CoreError::NotFound(
-            "Không tìm thấy gói cài đặt phù hợp với hệ điều hành hiện tại.".to_string(),
+            "No matching installer package found for the current OS.".to_string(),
         ));
     };
 
@@ -226,11 +226,11 @@ pub fn launch_update_installer(installer_path: &Path) -> CoreResult<String> {
                     .arg(installer_path)
                     .spawn()?;
                 return Ok(format!(
-                    "Đã mở trình cài đặt hệ thống (pkexec apt-get) cho {fname}. Khởi động lại OxideMC sau khi cài xong."
+                    "Launched system installer (pkexec apt-get) for {fname}. Restart OxideMC once finished."
                 ));
             }
             return Ok(format!(
-                "Đã tải xong {fname}. Chạy lệnh: sudo apt install {}",
+                "Downloaded {fname}. Run: sudo apt install {}",
                 installer_path.display()
             ));
         }
@@ -239,7 +239,7 @@ pub fn launch_update_installer(installer_path: &Path) -> CoreResult<String> {
                 .arg(installer_path)
                 .spawn()?;
             return Ok(format!(
-                "Đang chạy bộ cài đặt {fname}. Khởi động lại OxideMC sau khi hoàn tất."
+                "Running installer {fname}. Restart OxideMC once finished."
             ));
         }
     }
@@ -250,7 +250,7 @@ pub fn launch_update_installer(installer_path: &Path) -> CoreResult<String> {
             std::process::Command::new(installer_path)
                 .arg("/SILENT")
                 .spawn()?;
-            return Ok(format!("Đang chạy trình cài đặt Windows ({fname})..."));
+            return Ok(format!("Running Windows installer ({fname})..."));
         }
     }
 
@@ -260,12 +260,12 @@ pub fn launch_update_installer(installer_path: &Path) -> CoreResult<String> {
             std::process::Command::new("open")
                 .arg(installer_path)
                 .spawn()?;
-            return Ok(format!("Đã mở trình cài đặt macOS ({fname})."));
+            return Ok(format!("Opened macOS installer ({fname})."));
         }
     }
 
     Ok(format!(
-        "Đã tải bộ cài đặt tại: {}",
+        "Downloaded installer to: {}",
         installer_path.display()
     ))
 }

@@ -2,6 +2,37 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.5.0] — 2026-12-06
+
+### Fixed
+- **Critical Launch Fix (MC 1.19–26.x LWJGL / SDL Natives)**:
+  - Fixed Maven library deduplication (`maven_dedup_key`) previously dropping `:natives-linux` / `:natives-windows` / `:natives-macos` classifier JARs against their main LWJGL Java JARs, which caused `NoClassDefFoundError: Could not initialize class org.lwjgl.system.Library` and `SDL Platform: ~~ERROR~~` on Minecraft 26.3 and modern versions.
+  - Added host OS/architecture filtering (`native_classifier_matches_host`) and dual native loading (keeps matching `:natives-*` JARs on classpath AND extracts matching-arch `.so`/`.dll`/`.dylib` binaries into `instance/natives/`).
+  - Fixed JVM argument insertion cursor bug in `apply_plan_to_launch_spec` so OxideBoost flags never jump across `-Djava.library.path` or `-cp <classpath>`.
+  - Added SHA-256 fingerprinting and automatic invalidation/re-training for Java 25 AOT Cache (`mc-java25.aot.fp` + `-XX:AOTMode=auto` + auto-recovery on early exit) so adding/updating mods never breaks startup.
+  - Fixed sidebar download progress bar staying stuck after launch/download completion by draining residual progress events and guarding with active task state.
+  - Replaced `\t` tab characters with 4 spaces in console logs to eliminate missing-glyph box characters (`▯`) in stack traces and crash reports.
+
+### Added
+- **Full Internationalization (English Default + Settings Language Switcher)**:
+  - UI now defaults to **English (`Language::En`)** across all screens, menus, dropdowns, status banners, and Crash Analyzer diagnostics.
+  - Instant live switcher between **English** and **Tiếng Việt** in **Settings → Language, Appearance & Behavior** (persisted in `config.toml`).
+- **Complete Oxide Native FFM Companion Mod (`oxide-companion-mod`)**:
+  - Updated `OxideNativeBridge.java` to bind all 8 ABI v2 functions (`abiVersion`, `mortonEncode`, `cullSectionsBatch`, `cullSectionsSphereFrustum`, `greedyMesh`, `isOccluded`, `packPalette`, `unpackPalette`).
+  - Added `OxideNativeRuntime.java` with zero-GC reusable off-heap FFM scratch buffers and <1 ms startup verification, `build.sh` (pure JDK 25 `javac`/`jar`), automatic CI packaging across `.deb`/`.sh`/`.exe`/`.pkg`, and optional auto-sync into Java 25 Oxide/Fabric/Quilt instances.
+- **Instance Management & Reliability Upgrades**:
+  - **Verify / Repair** action per instance (cleans `natives/`, refreshes version metadata, re-verifies SHA-1 checksums, and re-extracts natives).
+  - **Edit Instance Profile** drawer (rename, change MC version/loader/loader version, custom window resolution & fullscreen, per-instance Java binary path).
+  - **Two-step Delete Confirmation** (`Delete` → `Confirm Delete` / `Cancel`) and live Instance search filter.
+  - **Expanded Drag & Drop**: drop `.mrpack` (import modpack), `.jar` (add mod), or `.zip` (add shader/resourcepack) directly onto the window.
+  - Restricted Create Instance loader picker to directly supported loaders (**Oxide**, **Fabric**, **Quilt**, **Vanilla**).
+- **Modrinth Store & Console Upgrades**:
+  - **Category Quick-Filter Pills** (Optimization, Technology, Adventure, Magic, Utility, Library), **Version Picker Drawer** (inspect & install any specific compatible version), and **Web** link button.
+  - **Console**: **Copy Logs** (clipboard), **Open Crash Report**, and upgraded bilingual **Crash Analyzer** (detects LWJGL/SDL native init failures, AOT cache / invalid JVM flags, corrupt JARs, display/OpenGL errors, Java mismatch, OOM, Mod deps, Mixin errors, plus automatic `crash-reports/` file fallback).
+  - **Settings**: Custom global Java path override, auto-switch to Console on launch toggle, Java 25 AOT Cache toggle, and Companion Mod auto-sync toggle.
+
+---
+
 ## [0.4.0] — 2026-12-06
 
 ### Added

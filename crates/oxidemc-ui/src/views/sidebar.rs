@@ -5,6 +5,7 @@ use iced::widget::{button, column, container, image, progress_bar, row, text};
 use iced::{Alignment, Color, Element, Length};
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
+    let i18n = app.i18n();
     let brand = column![
         text("OxideMC").size(20).color(p.text),
         text(format!("v{}", oxidemc_core::APP_VERSION))
@@ -14,12 +15,12 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     .spacing(2);
 
     let nav_items: &[(NavTab, &str)] = &[
-        (NavTab::Instances, "Instances"),
-        (NavTab::Modrinth, "Modrinth"),
-        (NavTab::Automation, "Automation"),
-        (NavTab::Accounts, "Tài khoản"),
-        (NavTab::Console, "Console"),
-        (NavTab::Settings, "Cài đặt"),
+        (NavTab::Instances, i18n.t("Instances", "Instances")),
+        (NavTab::Modrinth, i18n.t("Modrinth", "Modrinth")),
+        (NavTab::Automation, i18n.t("Automation", "Automation")),
+        (NavTab::Accounts, i18n.t("Accounts", "Tài khoản")),
+        (NavTab::Console, i18n.t("Console", "Console")),
+        (NavTab::Settings, i18n.t("Settings", "Cài đặt")),
     ];
 
     let mut nav_col = column![].spacing(6);
@@ -41,7 +42,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             column![
                 row![
                     pill(
-                        "ĐANG CHẠY",
+                        i18n.t("RUNNING", "ĐANG CHẠY"),
                         Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.2),
                         p.accent
                     ),
@@ -53,7 +54,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-                button(text("Dừng game").size(12))
+                button(text(i18n.t("Stop Game", "Dừng game")).size(12))
                     .width(Length::Fill)
                     .padding([6, 10])
                     .style(crate::theme::danger_button(p))
@@ -76,9 +77,14 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             column![
                 text(&prog.current_label).size(11).color(p.info),
                 progress_bar(0.0..=1.0, frac).girth(6.0),
-                text(format!("{}/{} tệp", prog.completed_files, prog.total_files))
-                    .size(11)
-                    .color(p.text_muted),
+                text(format!(
+                    "{}/{} {}",
+                    prog.completed_files,
+                    prog.total_files,
+                    i18n.t("files", "tệp")
+                ))
+                .size(11)
+                .color(p.text_muted),
             ]
             .spacing(5),
         )
@@ -152,8 +158,10 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     } else {
         container(
             column![
-                text("Chưa đăng nhập").size(13).color(p.warn),
-                button(text("Thêm tài khoản").size(12))
+                text(i18n.t("Not signed in", "Chưa đăng nhập"))
+                    .size(13)
+                    .color(p.warn),
+                button(text(i18n.t("Add Account", "Thêm tài khoản")).size(12))
                     .padding([5, 10])
                     .style(crate::theme::secondary_button(p))
                     .on_press(Message::SelectTab(NavTab::Accounts)),

@@ -91,12 +91,21 @@ impl SortOrder {
     }
 
     pub fn display_name(&self) -> &'static str {
-        match self {
-            SortOrder::Relevance => "Phù hợp nhất",
-            SortOrder::Downloads => "Lượt tải nhiều nhất",
-            SortOrder::Follows => "Theo dõi nhiều nhất",
-            SortOrder::Newest => "Mới nhất",
-            SortOrder::Updated => "Vừa cập nhật",
+        self.label(crate::config::Language::En)
+    }
+
+    pub fn label(&self, lang: crate::config::Language) -> &'static str {
+        match (self, lang) {
+            (SortOrder::Relevance, crate::config::Language::En) => "Relevance",
+            (SortOrder::Downloads, crate::config::Language::En) => "Most Downloads",
+            (SortOrder::Follows, crate::config::Language::En) => "Most Followed",
+            (SortOrder::Newest, crate::config::Language::En) => "Newest",
+            (SortOrder::Updated, crate::config::Language::En) => "Recently Updated",
+            (SortOrder::Relevance, crate::config::Language::Vi) => "Phù hợp nhất",
+            (SortOrder::Downloads, crate::config::Language::Vi) => "Lượt tải nhiều nhất",
+            (SortOrder::Follows, crate::config::Language::Vi) => "Theo dõi nhiều nhất",
+            (SortOrder::Newest, crate::config::Language::Vi) => "Mới nhất",
+            (SortOrder::Updated, crate::config::Language::Vi) => "Vừa cập nhật",
         }
     }
 }
@@ -113,6 +122,7 @@ pub struct SearchQuery {
     pub project_type: ProjectType,
     pub mc_version: Option<String>,
     pub loader: Option<ModLoader>,
+    pub category: Option<String>,
     pub sort: SortOrder,
     pub limit: u32,
     pub offset: u32,
@@ -125,6 +135,7 @@ impl Default for SearchQuery {
             project_type: ProjectType::Mod,
             mc_version: None,
             loader: None,
+            category: None,
             sort: SortOrder::Downloads,
             limit: 20,
             offset: 0,
@@ -270,6 +281,11 @@ pub fn build_search_facets(q: &SearchQuery) -> String {
     {
         facets.push(vec![format!("categories:{slug}")]);
     }
+    if let Some(cat) = &q.category
+        && !cat.trim().is_empty()
+    {
+        facets.push(vec![format!("categories:{}", cat.trim())]);
+    }
     serde_json::to_string(&facets).unwrap_or_else(|_| "[]".to_string())
 }
 
@@ -407,7 +423,7 @@ pub async fn install_project_with_deps(
                 }
                 versions.into_iter().next().ok_or_else(|| {
                     CoreError::NotFound(format!(
-                        "Không có bản tương thích của '{}' cho MC {} ({})",
+                        "No compatible version of '{}' found for MC {} ({})",
                         project.title,
                         instance.mc_version,
                         instance.loader.display_name()
@@ -418,7 +434,7 @@ pub async fn install_project_with_deps(
 
         let file = select_primary_file(&version).ok_or_else(|| {
             CoreError::NotFound(format!(
-                "Phiên bản {} của {} không có tệp tải xuống",
+                "Version {} of {} has no downloadable file",
                 version.version_number, project.title
             ))
         })?;
@@ -429,7 +445,7 @@ pub async fn install_project_with_deps(
                 total_files: installed.len() + queue.len() + 1,
                 downloaded_bytes: 0,
                 current_label: format!(
-                    "Đang tải {} ({})...",
+                    "Downloading {} ({})...",
                     project.title, version.version_number
                 ),
             });
@@ -512,7 +528,7 @@ pub async fn update_all_content(
                 completed_files: idx,
                 total_files: total.max(1),
                 downloaded_bytes: 0,
-                current_label: format!("Đang kiểm tra cập nhật {}...", tracked.title),
+                current_label: format!("Checking updates for {}...", tracked.title),
             });
         }
 
@@ -548,7 +564,7 @@ pub async fn update_all_content(
         }
 
         let Some(file) = select_primary_file(&latest).cloned() else {
-            failed.push(format!("{}: không tìm thấy tệp mới", tracked.title));
+            failed.push(format!("{}: no downloadable file found", tracked.title));
             continue;
         };
 
@@ -623,13 +639,11 @@ pub async fn install_mrpack_from_project(
 ) -> CoreResult<Instance> {
     let versions = get_project_versions(http, project_id_or_slug, None, None).await?;
     let latest = versions.into_iter().next().ok_or_else(|| {
-        CoreError::NotFound(format!(
-            "Modpack '{project_id_or_slug}' không có phiên bản nào"
-        ))
+        CoreError::NotFound(format!("Modpack '{project_id_or_slug}' has no versions"))
     })?;
     let file = select_primary_file(&latest).ok_or_else(|| {
         CoreError::NotFound(format!(
-            "Modpack '{project_id_or_slug}' không có tệp .mrpack"
+            "Modpack '{project_id_or_slug}' has no .mrpack file"
         ))
     })?;
 
@@ -639,7 +653,7 @@ pub async fn install_mrpack_from_project(
         dest: cache_mrpack.clone(),
         checksum: file.hashes.get("sha512").cloned().map(Checksum::Sha512),
         expected_size: Some(file.size),
-        label: format!("Đang tải modpack {}...", file.filename),
+        label: format!("Downloading modpack {}...", file.filename),
     };
     download_file(http, &task, None).await?;
 
@@ -679,7 +693,9 @@ pub async fn install_mrpack_from_file(
         .dependencies
         .get("minecraft")
         .cloned()
-        .ok_or_else(|| CoreError::InvalidState("Modpack thiếu phiên bản Minecraft".to_string()))?;
+        .ok_or_else(|| {
+            CoreError::InvalidState("Modpack is missing Minecraft version".to_string())
+        })?;
 
     let (loader, loader_version) = if let Some(v) = index.dependencies.get("fabric-loader") {
         (ModLoader::Fabric, Some(v.clone()))
@@ -878,7 +894,7 @@ pub fn safe_join(base: &Path, rel: &str) -> CoreResult<PathBuf> {
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(CoreError::InvalidState(format!(
-                    "Đường dẫn không hợp lệ trong modpack: {rel}"
+                    "Invalid path inside modpack archive: {rel}"
                 )));
             }
         }
@@ -897,6 +913,7 @@ mod tests {
             project_type: ProjectType::Mod,
             mc_version: Some("1.21.4".to_string()),
             loader: Some(ModLoader::Fabric),
+            category: None,
             sort: SortOrder::Downloads,
             limit: 20,
             offset: 0,
@@ -905,6 +922,15 @@ mod tests {
         assert_eq!(
             facets,
             r#"[["project_type:mod"],["versions:1.21.4"],["categories:fabric"]]"#
+        );
+
+        let q_cat = SearchQuery {
+            category: Some("optimization".to_string()),
+            ..q
+        };
+        assert_eq!(
+            build_search_facets(&q_cat),
+            r#"[["project_type:mod"],["versions:1.21.4"],["categories:fabric"],["categories:optimization"]]"#
         );
     }
 

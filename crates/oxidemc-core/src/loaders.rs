@@ -193,7 +193,7 @@ pub async fn fetch_loader_profile(
                     let versions = fetch_loader_versions(http, loader, mc_version).await?;
                     versions.into_iter().next().ok_or_else(|| {
                         CoreError::NotFound(format!(
-                            "Không tìm thấy phiên bản {} cho Minecraft {mc_version}",
+                            "No {} version found for Minecraft {mc_version}",
                             loader.display_name()
                         ))
                     })?
@@ -246,16 +246,13 @@ pub async fn fetch_loader_profile(
 
             let mut jvm_args = Vec::new();
             let mut game_args = Vec::new();
+            let empty_vars = std::collections::HashMap::new();
             if let Some(args) = profile.arguments {
-                for v in args.jvm {
-                    if let Some(s) = v.as_str() {
-                        jvm_args.push(s.to_string());
-                    }
+                for v in &args.jvm {
+                    crate::minecraft::collect_argument_value(v, &empty_vars, &mut jvm_args);
                 }
-                for v in args.game {
-                    if let Some(s) = v.as_str() {
-                        game_args.push(s.to_string());
-                    }
+                for v in &args.game {
+                    crate::minecraft::collect_argument_value(v, &empty_vars, &mut game_args);
                 }
             }
 
@@ -267,7 +264,7 @@ pub async fn fetch_loader_profile(
             }))
         }
         ModLoader::NeoForge | ModLoader::Forge => Err(CoreError::InvalidState(format!(
-            "{} yêu cầu chạy installer jar để patch client (hiện hỗ trợ tải trực tiếp không cần installer cho Vanilla, Fabric và Quilt; bạn có thể dùng Fabric/Quilt ngay lập tức).",
+            "{} requires an external installer patch and is not enabled yet. Please use Oxide, Fabric, Quilt, or Vanilla.",
             loader.display_name()
         ))),
     }

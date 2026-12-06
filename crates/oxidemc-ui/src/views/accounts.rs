@@ -7,24 +7,72 @@ use iced::widget::{button, column, container, image, row, scrollable, text, text
 use iced::{Alignment, Color, Element, Font, Length};
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
+    let i18n = app.i18n();
     let header = column![
-        text("Quản lý Tài khoản Minecraft").size(24).color(p.text),
-        text("Hỗ trợ song song tài khoản Microsoft chính hãng (OAuth Device Code) và tài khoản Offline/Local.")
-            .size(13)
-            .color(p.text_muted),
+        text(i18n.t("Minecraft Accounts", "Quản lý Tài khoản Minecraft"))
+            .size(24)
+            .color(p.text),
+        text(i18n.t(
+            "Manage Offline/Local player profiles (standard Mojang UUIDv3) for instant play.",
+            "Quản lý tài khoản Offline/Local (tự sinh UUIDv3 chuẩn Mojang) để chơi ngay."
+        ))
+        .size(13)
+        .color(p.text_muted),
     ]
     .spacing(4);
 
-    // Microsoft OAuth card
+    // Offline quick add card (Primary)
+    let offline_card = container(
+        column![
+            text(i18n.t("Add Offline / Local Account", "Thêm tài khoản Offline / Local"))
+                .size(16)
+                .color(p.text),
+            text(i18n.t(
+                "Ideal for Singleplayer, LAN, and modpack testing (generates standard Mojang UUIDv3 automatically).",
+                "Phù hợp chơi Singleplayer, LAN hoặc test modpack nhanh (tự sinh UUIDv3 chuẩn Mojang)."
+            ))
+            .size(12)
+            .color(p.text_muted),
+            row![
+                text_input(
+                    i18n.t("Enter player username (e.g. Steve)", "Nhập tên người chơi (VD: Steve_VN)"),
+                    &app.offline_username_input
+                )
+                .on_input(Message::OfflineUsernameChanged)
+                .on_submit(Message::AddOfflineAccount)
+                .style(input_style(p))
+                .padding(10)
+                .width(Length::Fill),
+                button(text(i18n.t("+ Add Offline Account", "+ Thêm tài khoản Offline")).size(14))
+                    .padding([10, 18])
+                    .style(primary_button(p))
+                    .on_press(Message::AddOfflineAccount),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8),
+    )
+    .padding(16)
+    .width(Length::Fill)
+    .style(card_style(p));
+
+    // Microsoft OAuth notice card (deferred per user preference, backend kept intact)
     let ms_card: Element<'a, Message> = if let Some(flow) = &app.ms_device_flow {
         container(
             column![
-                text("Đang chờ xác nhận đăng nhập Microsoft...")
-                    .size(16)
-                    .color(p.info),
-                text("1. Truy cập địa chỉ bên dưới trên trình duyệt và nhập mã xác nhận:")
-                    .size(13)
-                    .color(p.text_muted),
+                text(i18n.t(
+                    "Waiting for Microsoft sign-in verification...",
+                    "Đang chờ xác nhận đăng nhập Microsoft..."
+                ))
+                .size(16)
+                .color(p.info),
+                text(i18n.t(
+                    "Open the URL below in your browser and enter the verification code:",
+                    "Truy cập địa chỉ bên dưới trên trình duyệt và nhập mã xác nhận:"
+                ))
+                .size(13)
+                .color(p.text_muted),
                 row![
                     container(
                         text(&flow.user_code)
@@ -37,11 +85,11 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     column![
                         text(&flow.verification_uri).size(14).color(p.info),
                         row![
-                            button(text("Mở trình duyệt đăng nhập").size(13))
+                            button(text(i18n.t("Open Browser", "Mở trình duyệt")).size(13))
                                 .padding([8, 14])
                                 .style(primary_button(p))
                                 .on_press(Message::OpenUrl(flow.verification_uri.clone())),
-                            button(text("Hủy").size(13))
+                            button(text(i18n.t("Cancel", "Hủy")).size(13))
                                 .padding([8, 14])
                                 .style(danger_button(p))
                                 .on_press(Message::CancelMicrosoftAuth),
@@ -52,9 +100,6 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 ]
                 .spacing(16)
                 .align_y(Alignment::Center),
-                text("Launcher sẽ tự động hoàn tất ngay sau khi bạn xác nhận trên Microsoft.")
-                    .size(12)
-                    .color(p.text_muted),
             ]
             .spacing(10),
         )
@@ -66,72 +111,59 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         container(
             row![
                 column![
-                    text("Đăng nhập Microsoft (Tạm hoãn — nâng cấp ở bản sau)")
-                        .size(15)
-                        .color(p.text_muted),
-                    text("OAuth 2.0 Device Code đã có khung cơ bản nhưng tạm gác để ưu tiên hoàn thiện launcher & engine; khuyên dùng tài khoản Offline/Local ở trên để chơi ngay.")
-                        .size(12)
-                        .color(p.text_muted),
+                    text(i18n.t(
+                        "Microsoft Account (Deferred for a future release)",
+                        "Đăng nhập Microsoft (Tạm hoãn cho bản sau)"
+                    ))
+                    .size(14)
+                    .color(p.text_muted),
+                    text(i18n.t(
+                        "Offline/Local accounts are recommended for now. Optional Device Code OAuth remains available if you configure a custom Azure Client ID in Settings.",
+                        "Khuyên dùng tài khoản Offline/Local ở trên. OAuth Device Code vẫn giữ sẵn nếu bạn nhập Azure Client ID tùy chỉnh trong Cài đặt."
+                    ))
+                    .size(12)
+                    .color(p.text_muted),
                 ]
                 .spacing(4)
                 .width(Length::Fill),
-                button(text(if app.ms_auth_busy {
-                    "Đang khởi tạo..."
-                } else {
-                    "Đăng nhập Microsoft"
-                })
-                .size(14))
-                .padding([10, 18])
-                .style(primary_button(p))
+                button(
+                    text(if app.ms_auth_busy {
+                        i18n.t("Starting...", "Đang khởi tạo...")
+                    } else {
+                        i18n.t("Sign in (Optional)", "Đăng nhập (Tùy chọn)")
+                    })
+                    .size(12)
+                )
+                .padding([8, 14])
+                .style(secondary_button(p))
                 .on_press(Message::StartMicrosoftAuth),
             ]
             .align_y(Alignment::Center)
             .spacing(12),
         )
-        .padding(16)
+        .padding(14)
         .width(Length::Fill)
-        .style(card_style(p))
+        .style(subtle_box(p))
         .into()
     };
 
-    // Offline quick add card
-    let offline_card = container(
-        column![
-            text("Thêm tài khoản Offline / Local").size(16).color(p.text),
-            text("Phù hợp chơi Singleplayer, LAN hoặc test modpack nhanh (tự sinh UUIDv3 chuẩn Mojang).")
-                .size(12)
-                .color(p.text_muted),
-            row![
-                text_input("Nhập tên người chơi (VD: Steve_VN)", &app.offline_username_input)
-                    .on_input(Message::OfflineUsernameChanged)
-                    .on_submit(Message::AddOfflineAccount)
-                    .style(input_style(p))
-                    .padding(10)
-                    .width(Length::Fill),
-                button(text("+ Thêm tài khoản Offline").size(14))
-                    .padding([10, 18])
-                    .style(secondary_button(p))
-                    .on_press(Message::AddOfflineAccount),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(8),
-    )
-    .padding(16)
-    .width(Length::Fill)
-    .style(card_style(p));
-
     // Saved Accounts list
-    let mut acc_list =
-        column![text("Danh sách tài khoản đã lưu").size(16).color(p.text)].spacing(8);
+    let mut acc_list = column![
+        text(i18n.t("Saved Accounts", "Danh sách tài khoản đã lưu"))
+            .size(16)
+            .color(p.text)
+    ]
+    .spacing(8);
 
     if app.accounts.accounts.is_empty() {
         acc_list = acc_list.push(
             container(
-                text("Chưa có tài khoản nào. Hãy thêm tài khoản Offline hoặc đăng nhập Microsoft ở trên.")
-                    .size(13)
-                    .color(p.text_muted),
+                text(i18n.t(
+                    "No accounts yet. Add an Offline/Local player profile above to start playing.",
+                    "Chưa có tài khoản nào. Hãy thêm tài khoản Offline/Local ở trên để bắt đầu chơi."
+                ))
+                .size(13)
+                .color(p.text_muted),
             )
             .padding(16)
             .width(Length::Fill)
@@ -158,10 +190,10 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
 
             let mut actions = row![].spacing(8).align_y(Alignment::Center);
             if is_active {
-                actions = actions.push(pill("ĐANG DÙNG", p.accent, p.on_accent));
+                actions = actions.push(pill(i18n.t("ACTIVE", "ĐANG DÙNG"), p.accent, p.on_accent));
             } else {
                 actions = actions.push(
-                    button(text("Chọn").size(12))
+                    button(text(i18n.t("Select", "Chọn")).size(12))
                         .padding([6, 12])
                         .style(primary_button(p))
                         .on_press(Message::SelectAccount(acc.id.clone())),
@@ -169,14 +201,14 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             }
             if acc.is_microsoft() {
                 actions = actions.push(
-                    button(text("Làm mới token").size(12))
+                    button(text(i18n.t("Refresh Token", "Làm mới token")).size(12))
                         .padding([6, 12])
                         .style(secondary_button(p))
                         .on_press(Message::RefreshMicrosoftAccount(acc.id.clone())),
                 );
             }
             actions = actions.push(
-                button(text("Xóa").size(12))
+                button(text(i18n.t("Remove", "Xóa")).size(12))
                     .padding([6, 12])
                     .style(danger_button(p))
                     .on_press(Message::RemoveAccount(acc.id.clone())),
@@ -236,8 +268,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     column![
         header,
         offline_card,
-        ms_card,
         scrollable(acc_list).height(Length::Fill),
+        ms_card,
     ]
     .spacing(12)
     .height(Length::Fill)
