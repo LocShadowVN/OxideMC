@@ -374,7 +374,7 @@ impl<'a> InstanceManager<'a> {
         filename: &str,
     ) -> CoreResult<String> {
         let dir = instance.content_dir(self.paths, kind);
-        let src = dir.join(filename);
+        let src = crate::modrinth::safe_join(&dir, filename)?;
         if !src.exists() {
             return Err(CoreError::NotFound(format!("File not found: {filename}")));
         }
@@ -383,7 +383,7 @@ impl<'a> InstanceManager<'a> {
         } else {
             format!("{filename}.disabled")
         };
-        let dst = dir.join(&new_name);
+        let dst = crate::modrinth::safe_join(&dir, &new_name)?;
         std::fs::rename(src, dst)?;
         Ok(new_name)
     }
@@ -395,7 +395,7 @@ impl<'a> InstanceManager<'a> {
         filename: &str,
     ) -> CoreResult<()> {
         let dir = instance.content_dir(self.paths, kind);
-        let path = dir.join(filename);
+        let path = crate::modrinth::safe_join(&dir, filename)?;
         if path.exists() {
             std::fs::remove_file(path)?;
         }
@@ -518,8 +518,17 @@ impl<'a> InstanceManager<'a> {
             saves_dir.clone()
         };
 
+        if archive.len() > crate::security::MAX_ARCHIVE_ENTRIES {
+            return Err(CoreError::InvalidState(
+                "Backup archive exceeds maximum safe file entry count.".to_string(),
+            ));
+        }
+        let mut total_written = 0u64;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
+            if crate::security::is_zip_symlink(entry.unix_mode()) {
+                continue;
+            }
             let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
                 continue;
             };
@@ -532,7 +541,13 @@ impl<'a> InstanceManager<'a> {
                     std::fs::create_dir_all(parent)?;
                 }
                 let mut out_file = std::fs::File::create(&out_path)?;
-                std::io::copy(&mut entry, &mut out_file)?;
+                crate::security::copy_limited(
+                    &mut entry,
+                    &mut out_file,
+                    crate::security::MAX_ARCHIVE_FILE_BYTES,
+                    &mut total_written,
+                    crate::security::MAX_ARCHIVE_TOTAL_BYTES,
+                )?;
             }
         }
 
@@ -587,7 +602,7 @@ impl<'a> InstanceManager<'a> {
     ) -> CoreResult<PathBuf> {
         let saves_dir = instance.saves_dir(self.paths);
         let target_dir = match world_name {
-            Some(w) if !w.trim().is_empty() => saves_dir.join(w.trim()),
+            Some(w) if !w.trim().is_empty() => crate::modrinth::safe_join(&saves_dir, w.trim())?,
             _ => saves_dir,
         };
         if !target_dir.exists() {

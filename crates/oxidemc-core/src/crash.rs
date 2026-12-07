@@ -40,6 +40,14 @@ fn is_benign_non_crash_line(msg: &str) -> bool {
         return true;
     }
     let lower = msg.to_ascii_lowercase();
+    // Benign Minecraft startup JVM Flags summary & OxideMC diagnostic notes
+    if lower.starts_with("jvm flags:")
+        || lower.contains("] jvm flags:")
+        || lower.starts_with("[oxideboost]")
+        || lower.starts_with("[oxidecompanion]")
+    {
+        return true;
+    }
     // Java 25 AOT / CDS informational & warning unified logs (e.g. Skipping ...: Signed JAR)
     if lower.contains("[warning][aot]")
         || lower.contains("[info][aot]")
@@ -140,18 +148,19 @@ fn analyze_line_slice(lines: &[&str], lang: Language) -> Option<CrashDiagnosis> 
         }
 
         let lower = msg.to_ascii_lowercase();
-        let is_aot_error = lower.contains("[error][aot]")
-            || lower.contains("unable to use aot")
-            || lower.contains("an error has occurred while processing")
-            || lower.contains("shared archive file")
-            || ((lower.contains("aotcache") || lower.contains("aot cache"))
-                && (lower.contains("error")
-                    || lower.contains("fail")
-                    || lower.contains("cannot")
-                    || lower.contains("unable")
-                    || lower.contains("mismatch")
-                    || lower.contains("incompatible")
-                    || lower.contains("invalid")));
+        let lower_no_xlog = lower.replace("-xlog:aot=error", "");
+        let is_aot_error = lower_no_xlog.contains("[error][aot]")
+            || lower_no_xlog.contains("unable to use aot")
+            || lower_no_xlog.contains("an error has occurred while processing")
+            || lower_no_xlog.contains("shared archive file")
+            || ((lower_no_xlog.contains("aotcache") || lower_no_xlog.contains("aot cache"))
+                && (lower_no_xlog.contains("error")
+                    || lower_no_xlog.contains("fail")
+                    || lower_no_xlog.contains("cannot")
+                    || lower_no_xlog.contains("unable")
+                    || lower_no_xlog.contains("mismatch")
+                    || lower_no_xlog.contains("incompatible")
+                    || lower_no_xlog.contains("invalid")));
         if is_aot_error
             || msg.contains("Unrecognized VM option")
             || msg.contains("Improperly specified VM option")
@@ -441,6 +450,11 @@ mod tests {
                 "Test",
                 "xkbcommon: ERROR: /usr/share/X11/locale/vi_VN.tcvn/Compose:13:30: string literal is not a valid UTF-8 string".into(),
                 true,
+            ),
+            GameLogEntry::classify(
+                "Test",
+                "    JVM Flags: 19 total; -Xms1024M -Xmx4096M -XX:AOTCacheOutput=/home/user/mc-java25.aot -Xlog:aot=error -XX:+UseCompactObjectHeaders".into(),
+                false,
             ),
         ];
         assert!(analyze_logs(&benign).is_none());

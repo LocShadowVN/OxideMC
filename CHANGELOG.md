@@ -2,6 +2,29 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.6.1] — 2026-12-07
+
+### Performance (Low-End Dual-Core / Intel HD iGPU Overhaul)
+- **Fixed `Optimize FPS` Not Updating Existing `options.txt`**: `apply_zero_impact_configs` now updates existing keys in-place (`renderDistance`, `simulationDistance`, `graphicsMode`, `renderClouds`, `ao`, `biomeBlendRadius`, `mipmapLevels`, `entityShadows`, `particles`, `entityDistanceScaling`) and refreshes `config/sodium-options.json` (`leaves_quality: FAST`, `weather_quality: FAST`, `cloud_quality: OFF/FAST`, `enable_vignette: false`, `cpu_render_ahead_limit: 1`).
+- **Eliminated 2-Core CPU Contention (`i3-4005U` / Intel HD 4400 class)**:
+  - Capped Sodium `chunk_builder_threads` to `1` and G1GC to `-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1` on `<=4`-thread CPUs so the Integrated Server no longer stalls above 50 ms/tick.
+  - Switched Mesa to `MESA_GLTHREAD=false` on `<=4`-thread CPUs (preventing GL dispatch thread starvation) and disabled slow AOT Cache training on the `Potato PC` preset.
+  - Added `moreculling` and `badoptimizations` to the 1-click `Optimize FPS` stack (auto-skipped if unavailable for a given MC version).
+  - Companion Mod now skips spawning `OxideWorldOcclusion` background scanner when `EntityCulling` is already loaded, while keeping zero-cost distant particle culling active.
+
+### Security Hardening
+- **New `oxidemc_core::security` Module**:
+  - **Global HTTPS-Only HTTP Client**: Enforced `.https_only(true)` and bounded redirects (`5`) in `build_http_client()`.
+  - **Fail-Closed Auto-Updater**: Pinned update assets & `SHA256SUMS.txt` strictly to `https://github.com/LocShadowVN/OxideMC/releases/download/`, sanitized filenames, and refused to download or run any installer without a verified SHA-256 match.
+  - **Hardened Rhai Script Sandbox**: Restricted `sync_dir` sources inside OxideMC's canonical data root (blocking host file exfiltration like `~/.ssh` or `/etc`), enforced HTTPS + SSRF private/loopback IP blocking + 2 MiB JSON limit in `http_get_json`, and blocked dangerous JVM flags (`-javaagent`, `-agentlib`, `-XX:OnError`, `-XX:OnOutOfMemoryError`) in `set_jvm_args`.
+  - **Hardened `.mrpack`, Backups & Natives**: Enforced HTTPS + trusted CDN domain allowlist + mandatory SHA-512/SHA-1 hashes on `.mrpack` downloads, `safe_join` on all Modrinth filenames & world/content actions (`toggle_content`, `remove_content`, `backup_worlds`), Unix symlink rejection, and Zip Bomb decompression caps (`256 MiB/file`, `2 GiB/archive`, `10,000 entries`).
+  - **Credential Protection**: Atomic writes with owner-only `0600` Unix permissions for `accounts.json` and automatic `--accessToken` / `Bearer` token redaction in console logs and clipboard exports.
+
+### Fixed
+- **Crash Analyzer False Positive on `JVM Flags:`**: Ignored Minecraft's startup `JVM Flags:` summary line and `-Xlog:aot=error` flag so normal launches no longer trigger `"Invalid JVM Option or Java 25 AOT Cache Mismatch"`.
+
+---
+
 ## [0.6.0] — 2026-12-07
 
 ### Added

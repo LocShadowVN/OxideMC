@@ -133,7 +133,7 @@ pub async fn check_for_updates(http: &Client) -> CoreResult<Option<UpdateInfo>> 
     }
 }
 
-/// Download the platform installer into `cache/updates/` (verifying SHA256 when `SHA256SUMS.txt` is available).
+/// Download the platform installer into `cache/updates/` with strict HTTPS host pinning & mandatory SHA-256 verification.
 pub async fn download_update_installer(
     http: &Client,
     cache_dir: &Path,
@@ -146,9 +146,50 @@ pub async fn download_update_installer(
         ));
     };
 
+    // Strict origin pinning: only allow downloads from GitHub Releases for this repository
+    crate::security::validate_https_url(url, Some(crate::security::TRUSTED_UPDATER_HOSTS))?;
+    let expected_repo_prefix = format!("https://github.com/{GITHUB_REPO}/releases/download/");
+    if !url.starts_with(&expected_repo_prefix) {
+        return Err(CoreError::InvalidState(format!(
+            "Blocked update asset outside official repository releases: {url}"
+        )));
+    }
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err(CoreError::InvalidState(format!(
+            "Invalid update asset filename: {name}"
+        )));
+    }
+
+    let sums_url = info.sha256_url.as_deref().ok_or_else(|| {
+        CoreError::InvalidState(
+            "Release is missing SHA256SUMS.txt — refusing unverified installer download."
+                .to_string(),
+        )
+    })?;
+    crate::security::validate_https_url(sums_url, Some(crate::security::TRUSTED_UPDATER_HOSTS))?;
+    if !sums_url.starts_with(&expected_repo_prefix) {
+        return Err(CoreError::InvalidState(format!(
+            "Blocked SHA256SUMS.txt outside official repository releases: {sums_url}"
+        )));
+    }
+
+    // Fetch & parse expected SHA-256 BEFORE downloading so tampered/unlisted packages are rejected closed
+    let sums_body = http
+        .get(sums_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let expected_sha256 = parse_sha256_for_file(&sums_body, name).ok_or_else(|| {
+        CoreError::InvalidState(format!(
+            "Installer '{name}' is missing from SHA256SUMS.txt — refusing unverified update."
+        ))
+    })?;
+
     let updates_dir = cache_dir.join("updates");
     tokio::fs::create_dir_all(&updates_dir).await?;
-    let dest = updates_dir.join(name);
+    let dest = crate::modrinth::safe_join(&updates_dir, name)?;
 
     if let Some(tx) = &progress_tx {
         let _ = tx.send(DownloadProgress {
@@ -168,12 +209,7 @@ pub async fn download_update_installer(
     };
     download_file(http, &task, None).await?;
 
-    // Verify SHA-256 against SHA256SUMS.txt if published alongside the release
-    if let Some(sums_url) = &info.sha256_url
-        && let Ok(resp) = http.get(sums_url).send().await
-        && resp.status().is_success()
-        && let Ok(body) = resp.text().await
-        && let Some(expected_sha256) = parse_sha256_for_file(&body, name)
+    // Mandatory SHA-256 verification against official SHA256SUMS.txt
     {
         use sha2::{Digest, Sha256};
         let bytes = tokio::fs::read(&dest).await?;

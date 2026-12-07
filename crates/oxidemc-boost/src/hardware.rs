@@ -48,10 +48,17 @@ impl HardwareProfile {
         }
     }
 
-    /// Optimal Sodium / chunk-mesher thread count that maximizes throughput without starving the render thread.
+    /// True on dual-core / low-RAM / integrated Intel GPU systems (e.g. i3-4005U + Intel HD 4400)
+    /// that benefit from aggressive fillrate, simulation-distance, and thread-contention reduction.
+    pub fn is_low_end_hardware(&self) -> bool {
+        self.cpu_threads <= 4 || self.total_ram_mb <= 8_192 || self.gpu_vendor == GpuVendor::Intel
+    }
+
+    /// Optimal Sodium / chunk-mesher thread count that maximizes throughput without starving
+    /// the render thread or Integrated Server on 2-core (4-thread) CPUs.
     pub fn recommended_chunk_threads(&self) -> usize {
         if self.cpu_threads <= 4 {
-            2
+            1
         } else {
             (self.cpu_threads / 2).clamp(2, 8)
         }

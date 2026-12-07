@@ -23,6 +23,14 @@ pub const OXIDE_ULTRA_FPS_MODS: &[(&str, &str)] = &[
         "entityculling",
         "Async path-tracing occlusion culling for hidden entities",
     ),
+    (
+        "moreculling",
+        "Culls hidden leaves, item frames & block-entity faces",
+    ),
+    (
+        "badoptimizations",
+        "Skips redundant client lightmap, sky & telemetry overhead",
+    ),
     ("modernfix", "Fast bootstrap & dynamic resource loading"),
 ];
 
@@ -93,46 +101,57 @@ pub fn apply_zero_impact_configs(
     std::fs::create_dir_all(&config_dir)?;
     let mut written = Vec::new();
 
-    // 1. Hardware-tuned Sodium options (maximizes frame throughput while preserving gameplay parity)
+    let low_end = preset == BoostPreset::PotatoPc || hw.is_low_end_hardware();
+
+    // 1. Hardware-tuned Sodium options (always refreshes when clicking Optimize FPS so stale defaults are upgraded)
     let sodium_cfg = config_dir.join("sodium-options.json");
-    if !sodium_cfg.exists() || preset == BoostPreset::PotatoPc {
-        let chunk_threads = if preset == BoostPreset::PotatoPc {
-            hw.recommended_chunk_threads().min(4)
-        } else {
-            hw.recommended_chunk_threads()
-        };
-        let render_ahead = if preset == BoostPreset::PotatoPc {
-            2
-        } else {
-            3
-        };
-        let json = serde_json::json!({
-            "performance": {
-                "chunk_builder_threads": chunk_threads,
-                "always_defer_chunk_updates_v2": true,
-                "animate_only_visible_textures": true,
-                "use_entity_culling": true,
-                "use_fog_occlusion": true,
-                "use_block_face_culling": true,
-                "use_no_error_g_l_context": true
-            },
-            "advanced": {
-                "enable_memory_tracing": false,
-                "use_advanced_staging_buffers": true,
-                "cpu_render_ahead_limit": render_ahead
-            },
-            "notifications": {
-                "has_cleared_donation_button": true,
-                "has_seen_donation_prompt": true
-            }
-        });
-        std::fs::write(&sodium_cfg, serde_json::to_string_pretty(&json)?)?;
-        written.push("config/sodium-options.json".to_string());
-    }
+    let chunk_threads = if preset == BoostPreset::PotatoPc || hw.cpu_threads <= 4 {
+        1
+    } else {
+        hw.recommended_chunk_threads()
+    };
+    let render_ahead = if low_end { 1 } else { 3 };
+    let cloud_quality = if preset == BoostPreset::PotatoPc {
+        "OFF"
+    } else if low_end {
+        "FAST"
+    } else {
+        "DEFAULT"
+    };
+    let leaves_quality = if low_end { "FAST" } else { "DEFAULT" };
+    let weather_quality = if low_end { "FAST" } else { "DEFAULT" };
+    let json = serde_json::json!({
+        "quality": {
+            "cloud_quality": cloud_quality,
+            "weather_quality": weather_quality,
+            "leaves_quality": leaves_quality,
+            "enable_vignette": !low_end
+        },
+        "performance": {
+            "chunk_builder_threads": chunk_threads,
+            "always_defer_chunk_updates_v2": true,
+            "animate_only_visible_textures": true,
+            "use_entity_culling": true,
+            "use_fog_occlusion": true,
+            "use_block_face_culling": true,
+            "use_no_error_g_l_context": true
+        },
+        "advanced": {
+            "enable_memory_tracing": false,
+            "use_advanced_staging_buffers": true,
+            "cpu_render_ahead_limit": render_ahead
+        },
+        "notifications": {
+            "has_cleared_donation_button": true,
+            "has_seen_donation_prompt": true
+        }
+    });
+    std::fs::write(&sodium_cfg, serde_json::to_string_pretty(&json)?)?;
+    written.push("config/sodium-options.json".to_string());
 
     // 2. ImmediatelyFast batching configuration
     let if_cfg = config_dir.join("immediatelyfast.json");
-    if !if_cfg.exists() {
+    if !if_cfg.exists() || low_end {
         let json = serde_json::json!({
             "font_atlas_resizing": true,
             "map_atlas_generation": true,
@@ -145,7 +164,7 @@ pub fn apply_zero_impact_configs(
         written.push("config/immediatelyfast.json".to_string());
     }
 
-    // 3. Non-gameplay options.txt defaults (uncap frame pacing; PotatoPc also tunes light view distances)
+    // 3. Hardware-calibrated options.txt updates (updates existing keys in-place so Optimize FPS works on existing instances!)
     let options_path = instance_dir.join("options.txt");
     let existing = if options_path.exists() {
         std::fs::read_to_string(&options_path).unwrap_or_default()
@@ -157,18 +176,42 @@ pub fn apply_zero_impact_configs(
         &[
             ("enableVsync", "false"),
             ("maxFps", "260"),
-            ("renderDistance", "8"),
-            ("simulationDistance", "6"),
+            ("renderDistance", "6"),
+            ("simulationDistance", "5"),
+            ("graphicsMode", "0"),
+            ("renderClouds", "\"false\""),
+            ("ao", "false"),
+            ("biomeBlendRadius", "0"),
+            ("mipmapLevels", "0"),
+            ("entityShadows", "false"),
+            ("particles", "2"),
+            ("entityDistanceScaling", "0.5"),
+        ]
+    } else if hw.is_low_end_hardware() {
+        &[
+            ("enableVsync", "false"),
+            ("maxFps", "260"),
+            ("renderDistance", "7"),
+            ("simulationDistance", "5"),
+            ("graphicsMode", "0"),
+            ("renderClouds", "\"fast\""),
+            ("ao", "false"),
+            ("biomeBlendRadius", "0"),
+            ("mipmapLevels", "0"),
             ("entityShadows", "false"),
             ("particles", "1"),
+            ("entityDistanceScaling", "0.75"),
         ]
     } else {
         &[("enableVsync", "false"), ("maxFps", "260")]
     };
     for (k, v) in pairs {
         let prefix = format!("{k}:");
-        if !lines.iter().any(|l| l.starts_with(&prefix)) {
-            lines.push(format!("{k}:{v}"));
+        let replacement = format!("{k}:{v}");
+        if let Some(slot) = lines.iter_mut().find(|l| l.starts_with(&prefix)) {
+            *slot = replacement;
+        } else {
+            lines.push(replacement);
         }
     }
     std::fs::write(&options_path, format!("{}\n", lines.join("\n")))?;
@@ -204,5 +247,35 @@ mod tests {
         let opts = std::fs::read_to_string(tmp.path().join("options.txt")).unwrap();
         assert!(opts.contains("enableVsync:false"));
         assert!(opts.contains("maxFps:260"));
+    }
+
+    #[test]
+    fn potato_pc_updates_existing_options_and_caps_chunk_threads_on_dual_core() {
+        let tmp = tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("options.txt"),
+            "renderDistance:12\nsimulationDistance:12\nrenderClouds:\"true\"\nao:true\n",
+        )
+        .unwrap();
+        let hw = HardwareProfile {
+            cpu_threads: 4,
+            total_ram_mb: 8_192,
+            gpu_vendor: GpuVendor::Intel,
+            has_gamemode: false,
+        };
+        apply_zero_impact_configs(tmp.path(), &hw, BoostPreset::PotatoPc).unwrap();
+
+        let sodium_raw =
+            std::fs::read_to_string(tmp.path().join("config/sodium-options.json")).unwrap();
+        let sodium: serde_json::Value = serde_json::from_str(&sodium_raw).unwrap();
+        assert_eq!(sodium["performance"]["chunk_builder_threads"], 1);
+        assert_eq!(sodium["advanced"]["cpu_render_ahead_limit"], 1);
+        assert_eq!(sodium["quality"]["leaves_quality"], "FAST");
+
+        let opts = std::fs::read_to_string(tmp.path().join("options.txt")).unwrap();
+        assert!(opts.contains("renderDistance:6"));
+        assert!(opts.contains("simulationDistance:5"));
+        assert!(opts.contains("ao:false"));
+        assert!(!opts.contains("renderDistance:12"));
     }
 }

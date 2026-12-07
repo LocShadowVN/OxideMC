@@ -221,7 +221,7 @@ pub fn build_runtime_plan_with_options(
                 .to_string(),
         );
 
-        if enable_aot_cache && !use_zgc {
+        if enable_aot_cache && !use_zgc && preset != BoostPreset::PotatoPc {
             let cache_dir = instance_dir.join("oxide-cache");
             let _ = std::fs::create_dir_all(&cache_dir);
             let cache_file = cache_dir.join("mc-java25.aot");
@@ -260,6 +260,11 @@ pub fn build_runtime_plan_with_options(
     } else {
         jvm.push("-XX:+UseG1GC".to_string());
         jvm.push("-XX:+ParallelRefProcEnabled".to_string());
+        if hw.cpu_threads <= 4 {
+            // Prevent G1GC worker threads from starving render + Integrated Server on 2-core CPUs
+            jvm.push("-XX:ParallelGCThreads=2".to_string());
+            jvm.push("-XX:ConcGCThreads=1".to_string());
+        }
         let pause_ms = match preset {
             BoostPreset::LowLatency | BoostPreset::PotatoPc => 25,
             BoostPreset::UltraFps => 35,
@@ -317,17 +322,32 @@ pub fn build_runtime_plan_with_options(
                 notes.push("NVIDIA threaded OpenGL & persistent shader cache enabled".to_string());
             }
             GpuVendor::Amd | GpuVendor::Intel => {
-                env.insert("MESA_GLTHREAD".into(), "true".into());
+                // On 2-core (<=4 thread) CPUs, Mesa glthread adds thread contention against Render + Integrated Server
+                if hw.cpu_threads >= 6 && preset != BoostPreset::PotatoPc {
+                    env.insert("MESA_GLTHREAD".into(), "true".into());
+                    notes.push(format!(
+                        "{} Mesa multithreaded OpenGL (MESA_GLTHREAD=true) enabled",
+                        hw.gpu_vendor
+                    ));
+                } else {
+                    env.insert("MESA_GLTHREAD".into(), "false".into());
+                    notes.push(format!(
+                        "{} Mesa low-overhead single-thread GL mode (avoids 2-core CPU contention)",
+                        hw.gpu_vendor
+                    ));
+                }
                 if matches!(
                     preset,
                     BoostPreset::UltraFps | BoostPreset::LowLatency | BoostPreset::PotatoPc
                 ) {
                     env.insert("vblank_mode".into(), "0".into());
                 }
-                notes.push(format!(
-                    "{} Mesa multithreaded OpenGL (MESA_GLTHREAD=true) enabled",
-                    hw.gpu_vendor
-                ));
+                if hw.is_low_end_hardware() && preset != BoostPreset::PotatoPc {
+                    notes.push(
+                        "Low-end CPU/iGPU detected: switch to 'Potato PC' preset + click 'Optimize FPS' (and set 1280x720 window in Edit Instance) for 2x–3x higher FPS"
+                            .to_string(),
+                    );
+                }
             }
             _ => {}
         }
@@ -384,6 +404,7 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
         "-XX:+UseShenandoahGC",
         "-XX:+UseParallelGC",
         "-XX:+UseSerialGC",
+        "-XX:ParallelGCThreads=",
         "-XX:ConcGCThreads=",
         "-XX:+ParallelRefProcEnabled",
         "-XX:+UnlockExperimentalVMOptions",

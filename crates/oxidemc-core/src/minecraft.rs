@@ -193,7 +193,9 @@ pub struct GameLogEntry {
 
 impl GameLogEntry {
     pub fn classify(source: impl Into<String>, message: String, is_stderr: bool) -> Self {
-        let message = message.replace('\t', "    ").replace('\r', "");
+        let message = crate::security::redact_sensitive_text(
+            &message.replace('\t', "    ").replace('\r', ""),
+        );
         let trimmed = message.trim_start();
         let upper = message.to_ascii_uppercase();
 
@@ -1169,21 +1171,31 @@ fn extract_natives_jar(jar_path: &Path, natives_dir: &Path) -> CoreResult<()> {
     }
     let file = std::fs::File::open(jar_path)?;
     let mut archive = zip::ZipArchive::new(file)?;
+    let mut total_written = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
+        if entry.is_dir() || crate::security::is_zip_symlink(entry.unix_mode()) {
+            continue;
+        }
         let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
             continue;
         };
-        let rel_str = rel.to_string_lossy();
-        if entry.is_dir() || rel_str.starts_with("META-INF") {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str.starts_with("META-INF") {
             continue;
         }
-        let out_path = natives_dir.join(rel);
+        let out_path = crate::modrinth::safe_join(natives_dir, &rel_str)?;
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let mut out_file = std::fs::File::create(&out_path)?;
-        std::io::copy(&mut entry, &mut out_file)?;
+        crate::security::copy_limited(
+            &mut entry,
+            &mut out_file,
+            crate::security::MAX_ARCHIVE_FILE_BYTES,
+            &mut total_written,
+            crate::security::MAX_ARCHIVE_TOTAL_BYTES,
+        )?;
     }
     Ok(())
 }
@@ -1226,9 +1238,10 @@ fn extract_modern_natives_jar(jar_path: &Path, natives_dir: &Path) -> CoreResult
     }
     let file = std::fs::File::open(jar_path)?;
     let mut archive = zip::ZipArchive::new(file)?;
+    let mut total_written = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        if entry.is_dir() {
+        if entry.is_dir() || crate::security::is_zip_symlink(entry.unix_mode()) {
             continue;
         }
         let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
@@ -1244,9 +1257,15 @@ fn extract_modern_natives_jar(jar_path: &Path, natives_dir: &Path) -> CoreResult
         if !is_shared_native_lib(fname) {
             continue;
         }
-        let out_path = natives_dir.join(fname);
+        let out_path = crate::modrinth::safe_join(natives_dir, fname)?;
         let mut out_file = std::fs::File::create(&out_path)?;
-        std::io::copy(&mut entry, &mut out_file)?;
+        crate::security::copy_limited(
+            &mut entry,
+            &mut out_file,
+            crate::security::MAX_ARCHIVE_FILE_BYTES,
+            &mut total_written,
+            crate::security::MAX_ARCHIVE_TOTAL_BYTES,
+        )?;
     }
     Ok(())
 }

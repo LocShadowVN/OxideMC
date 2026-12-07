@@ -453,7 +453,7 @@ pub async fn install_project_with_deps(
 
         let dest_dir = instance.content_dir(paths, item_kind);
         tokio::fs::create_dir_all(&dest_dir).await?;
-        let dest = dest_dir.join(&file.filename);
+        let dest = safe_join(&dest_dir, &file.filename)?;
         let checksum = file
             .hashes
             .get("sha512")
@@ -569,8 +569,8 @@ pub async fn update_all_content(
         };
 
         let dir = instance.content_dir(paths, tracked.kind);
-        let old_enabled = dir.join(&old_filename);
-        let old_disabled = dir.join(format!("{old_filename}.disabled"));
+        let old_enabled = safe_join(&dir, &old_filename)?;
+        let old_disabled = safe_join(&dir, &format!("{old_filename}.disabled"))?;
         let was_disabled = !old_enabled.exists() && old_disabled.exists();
 
         let new_filename = if was_disabled {
@@ -578,7 +578,7 @@ pub async fn update_all_content(
         } else {
             file.filename.clone()
         };
-        let dest = dir.join(&new_filename);
+        let dest = safe_join(&dir, &new_filename)?;
         let checksum = file
             .hashes
             .get("sha512")
@@ -647,7 +647,7 @@ pub async fn install_mrpack_from_project(
         ))
     })?;
 
-    let cache_mrpack = paths.cache_dir().join(&file.filename);
+    let cache_mrpack = safe_join(&paths.cache_dir(), &file.filename)?;
     let task = DownloadTask {
         url: file.url.clone(),
         dest: cache_mrpack.clone(),
@@ -718,7 +718,7 @@ pub async fn install_mrpack_from_file(
     mgr.create(&instance)?;
     let game_dir = instance.game_dir(paths);
 
-    // Collect download tasks with strict path traversal prevention
+    // Collect download tasks with strict HTTPS allowlist, required checksum, and path traversal prevention
     let mut tasks = Vec::new();
     for f in index.files {
         if let Some(env) = &f.env
@@ -726,7 +726,21 @@ pub async fn install_mrpack_from_file(
         {
             continue;
         }
-        let Some(url) = f.downloads.first().cloned() else {
+        let Some(url) = f
+            .downloads
+            .iter()
+            .find(|u| {
+                crate::security::validate_https_url(u, Some(crate::security::TRUSTED_MRPACK_HOSTS))
+                    .is_ok()
+            })
+            .cloned()
+        else {
+            if let Some(first) = f.downloads.first() {
+                return Err(CoreError::InvalidState(format!(
+                    "Blocked untrusted or non-HTTPS download URL in modpack ({}): {first}",
+                    f.path
+                )));
+            }
             continue;
         };
         let dest = safe_join(&game_dir, &f.path)?;
@@ -736,6 +750,12 @@ pub async fn install_mrpack_from_file(
             .cloned()
             .map(Checksum::Sha512)
             .or_else(|| f.hashes.get("sha1").cloned().map(Checksum::Sha1));
+        if checksum.is_none() {
+            return Err(CoreError::InvalidState(format!(
+                "Modpack file '{}' is missing a SHA-512/SHA-1 checksum; refusing unverified download.",
+                f.path
+            )));
+        }
         tasks.push(DownloadTask {
             url,
             dest,
@@ -747,15 +767,21 @@ pub async fn install_mrpack_from_file(
 
     download_batch(http.clone(), tasks, concurrency, progress_tx).await?;
 
-    // Extract `overrides/` and `client-overrides/`
+    // Extract `overrides/` and `client-overrides/` with Zip Bomb + symlink escape protection
     let mrpack_owned = mrpack_path.to_path_buf();
     let game_dir_clone = game_dir.clone();
     tokio::task::spawn_blocking(move || -> CoreResult<()> {
         let file = std::fs::File::open(&mrpack_owned)?;
         let mut zip = zip::ZipArchive::new(file)?;
+        if zip.len() > crate::security::MAX_ARCHIVE_ENTRIES {
+            return Err(CoreError::InvalidState(
+                "Modpack archive exceeds maximum safe file entry count.".to_string(),
+            ));
+        }
+        let mut total_written = 0u64;
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i)?;
-            if entry.is_dir() {
+            if entry.is_dir() || crate::security::is_zip_symlink(entry.unix_mode()) {
                 continue;
             }
             let Some(enclosed) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
@@ -773,7 +799,13 @@ pub async fn install_mrpack_from_file(
                 std::fs::create_dir_all(parent)?;
             }
             let mut out_file = std::fs::File::create(&out_path)?;
-            std::io::copy(&mut entry, &mut out_file)?;
+            crate::security::copy_limited(
+                &mut entry,
+                &mut out_file,
+                crate::security::MAX_ARCHIVE_FILE_BYTES,
+                &mut total_written,
+                crate::security::MAX_ARCHIVE_TOTAL_BYTES,
+            )?;
         }
         Ok(())
     })

@@ -21,7 +21,8 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class OxideWorldOcclusion {
     private static final double MIN_CULL_DIST_SQ = 36.0; // Never cull within 6 blocks of camera
-    private static final double MAX_PARTICLE_DIST_SQ = 2304.0; // 48 blocks max for occluded/far particles
+    private static final double MAX_PARTICLE_DIST_SQ =
+        Runtime.getRuntime().availableProcessors() <= 4 ? 1024.0 : 2304.0; // 32b on 2-core CPUs, 48b otherwise
     private static final int CACHE_SIZE = 2048; // Power of 2
     private static final int CACHE_MASK = CACHE_SIZE - 1;
     private static final long CACHE_TTL_MS = 25L;
@@ -252,21 +253,23 @@ public final class OxideWorldOcclusion {
      * Fast distance + Rust 3D DDA occlusion check when spawning a client particle.
      */
     public static boolean shouldCullParticle(Object particle) {
-        if (!scannerReady || playerSpectator || particle == null) {
+        if (playerSpectator || particle == null) {
             return false;
         }
-        OxideNativeBridge bridge = OxideCompanionMod.bridge();
-        if (bridge == null || !ensureParticleHandles(particle)) {
+        if (!ensureParticleHandles(particle)) {
             return false;
         }
         try {
+            double camX = lastCamX;
+            double camY = lastCamY;
+            double camZ = lastCamZ;
+            if (camX == 0.0 && camY == 0.0 && camZ == 0.0) {
+                return false;
+            }
             double px = (double) mhParticleX.invokeExact(particle);
             double py = (double) mhParticleY.invokeExact(particle);
             double pz = (double) mhParticleZ.invokeExact(particle);
 
-            double camX = lastCamX;
-            double camY = lastCamY;
-            double camZ = lastCamZ;
             double dx = px - camX;
             double dy = py - camY;
             double dz = pz - camZ;
@@ -277,6 +280,13 @@ public final class OxideWorldOcclusion {
             if (distSq > MAX_PARTICLE_DIST_SQ) {
                 CULLED_PARTICLES.incrementAndGet();
                 return true;
+            }
+            if (!scannerReady) {
+                return false;
+            }
+            OxideNativeBridge bridge = OxideCompanionMod.bridge();
+            if (bridge == null) {
+                return false;
             }
             boolean occluded = bridge.worldIsPointOccluded(
                 (float) camX, (float) camY, (float) camZ,
@@ -459,9 +469,13 @@ public final class OxideWorldOcclusion {
             int lastLevelId = 0;
             int sweepOffset = 0;
 
+            boolean lowCoreCpu = Runtime.getRuntime().availableProcessors() <= 4;
+            long sleepMs = lowCoreCpu ? 80L : 40L;
+            int colsPerTick = lowCoreCpu ? 3 : 7;
+
             while (true) {
                 try {
-                    Thread.sleep(40L);
+                    Thread.sleep(sleepMs);
                 } catch (InterruptedException e) {
                     return;
                 }
@@ -547,9 +561,8 @@ public final class OxideWorldOcclusion {
                     int pcz = ((int) Math.floor(pz)) >> 4;
                     int minSecY = (int) mhMinSectionY.invokeExact(level);
 
-                    // Incremental ring sweep: 7x7 chunks around player, scanning 7 chunk columns per 40ms tick (~0.28s full refresh)
+                    // Incremental ring sweep: 7x7 chunks around player (throttled gently on <=4-thread CPUs)
                     int totalCols = 49;
-                    int colsPerTick = 7;
                     for (int step = 0; step < colsPerTick; step++) {
                         int idx = (sweepOffset + step) % totalCols;
                         int dx = (idx % 7) - 3;

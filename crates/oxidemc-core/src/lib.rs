@@ -8,6 +8,7 @@ pub mod loaders;
 pub mod minecraft;
 pub mod modrinth;
 pub mod paths;
+pub mod security;
 pub mod updater;
 
 use reqwest::Client;
@@ -54,10 +55,12 @@ pub enum CoreError {
 
 pub type CoreResult<T> = Result<T, CoreError>;
 
-/// Create a shared pure-Rust (rustls) HTTP client with a Modrinth-compliant User-Agent.
+/// Create a shared pure-Rust (rustls) HTTPS-only HTTP client with a Modrinth-compliant User-Agent.
 pub fn build_http_client() -> CoreResult<Client> {
     let client = Client::builder()
         .user_agent(USER_AGENT)
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::limited(5))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(120))
         .pool_max_idle_per_host(16)

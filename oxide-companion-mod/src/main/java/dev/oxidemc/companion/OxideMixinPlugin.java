@@ -222,6 +222,14 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         return false;
     }
 
+    public static boolean needsWorldOcclusionScanner() {
+        synchronized (ENABLED) {
+            return ENABLED.contains("RustEntityOcclusionMixin")
+                || ENABLED.contains("RustBlockEntityOcclusionMixin")
+                || ENABLED.contains("RustBlockEntityOcclusionV2Mixin");
+        }
+    }
+
     public static String summary() {
         return ENABLED.size() + " enabled " + ENABLED + ", " + SKIPPED.size() + " skipped " + SKIPPED;
     }

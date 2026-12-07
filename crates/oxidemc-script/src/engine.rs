@@ -225,6 +225,8 @@ impl McApi {
     }
 
     fn set_jvm_args(&mut self, args: &str) -> Result<(), Box<EvalAltResult>> {
+        oxidemc_core::security::validate_safe_jvm_args(args)
+            .map_err(|e| format!("Cờ JVM bị chặn vì lý do bảo mật: {e}"))?;
         let mut inst = self.require_instance()?;
         inst.jvm_args = Some(args.to_string());
         self.save_instance(inst)?;
@@ -310,9 +312,20 @@ impl McApi {
         if !src.exists() || !src.is_dir() {
             return Err(format!("Thư mục nguồn không tồn tại: {source_dir}").into());
         }
+        // Sandbox guard: source directory must stay inside OxideMC data root (prevents reading ~/.ssh, /etc, etc.)
+        let allowed_root = std::fs::canonicalize(&self.paths.root)
+            .map_err(|e| format!("Không thể xác thực thư mục gốc dữ liệu: {e}"))?;
+        let canonical_src = std::fs::canonicalize(src)
+            .map_err(|e| format!("Không thể xác thực đường dẫn nguồn: {e}"))?;
+        if !canonical_src.starts_with(&allowed_root) {
+            return Err(format!(
+                "Chặn sync_dir ngoài thư mục dữ liệu OxideMC vì bảo mật: {source_dir}"
+            )
+            .into());
+        }
         let dst = safe_join(&inst.game_dir(&self.paths), target_subpath)
             .map_err(|e| format!("Đường dẫn đích không hợp lệ: {e}"))?;
-        let copied = copy_dir_newer(src, &dst).map_err(|e| e.to_string())?;
+        let copied = copy_dir_newer(&canonical_src, &dst).map_err(|e| e.to_string())?;
         self.push_log(format!(
             "[Sync] Đã đồng bộ {copied} tệp từ '{source_dir}' -> '{target_subpath}'"
         ));
@@ -320,20 +333,28 @@ impl McApi {
     }
 
     fn http_get_json(&mut self, url: &str) -> Result<Dynamic, Box<EvalAltResult>> {
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
-            return Err("URL phải bắt đầu bằng https:// hoặc http://".into());
-        }
+        oxidemc_core::security::validate_https_url(url, None)
+            .map_err(|e| format!("URL bị chặn vì bảo mật: {e}"))?;
         let http = self.http.clone();
         let url_owned = url.to_string();
         let value: serde_json::Value = self
             .rt
             .block_on(async move {
-                http.get(&url_owned)
+                let resp = http
+                    .get(&url_owned)
                     .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<serde_json::Value>()
                     .await
+                    .map_err(|e| e.to_string())?
+                    .error_for_status()
+                    .map_err(|e| e.to_string())?;
+                if resp.content_length().is_some_and(|n| n > 2 * 1024 * 1024) {
+                    return Err("Phản hồi JSON vượt quá giới hạn 2 MiB".to_string());
+                }
+                let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+                if bytes.len() > 2 * 1024 * 1024 {
+                    return Err("Phản hồi JSON vượt quá giới hạn 2 MiB".to_string());
+                }
+                serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| e.to_string())
             })
             .map_err(|e| format!("HTTP GET lỗi: {e}"))?;
         rhai::serde::to_dynamic(&value).map_err(|e| format!("Chuyển đổi JSON lỗi: {e}").into())
@@ -345,11 +366,15 @@ fn copy_dir_newer(src: &Path, dst: &Path) -> std::io::Result<usize> {
     let mut count = 0usize;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
-        if src_path.is_dir() {
+        if ft.is_dir() {
             count += copy_dir_newer(&src_path, &dst_path)?;
-        } else if src_path.is_file() {
+        } else if ft.is_file() {
             let should_copy = if !dst_path.exists() {
                 true
             } else {
@@ -598,5 +623,28 @@ mod tests {
         let res = run_script(paths, http, script, None).await;
         assert!(!res.success);
         assert!(res.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn blocks_ssrf_host_read_and_unsafe_jvm_agent_in_rhai() {
+        let tmp = tempdir().unwrap();
+        let paths = LauncherPaths::new(tmp.path().to_path_buf());
+        paths.ensure_all().unwrap();
+        let mgr = InstanceManager::new(&paths);
+        let inst = Instance::new("SecTest", "26.3", ModLoader::Fabric, None);
+        mgr.create(&inst).unwrap();
+        let http = build_http_client().unwrap();
+
+        for bad_code in [
+            r#"mc.http_get_json("http://127.0.0.1:8080/secret");"#,
+            r#"mc.http_get_json("https://169.254.169.254/latest/meta-data");"#,
+            r#"mc.set_jvm_args("-javaagent:/tmp/pwn.jar");"#,
+            r#"mc.sync_dir("/etc", "config/stolen");"#,
+            r#"mc.backup_world("../../etc");"#,
+        ] {
+            let s = AutomationScript::new("Bad", "sec", ScriptHook::Manual, bad_code);
+            let res = run_script(paths.clone(), http.clone(), s, Some(inst.clone())).await;
+            assert!(!res.success, "Expected security block for: {bad_code}");
+        }
     }
 }

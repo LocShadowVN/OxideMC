@@ -175,11 +175,8 @@ impl AccountStore {
     }
 
     pub fn save(&self, path: &Path) -> CoreResult<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let body = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, body)?;
+        crate::security::write_private_file_atomic(path, body.as_bytes())?;
         Ok(())
     }
 

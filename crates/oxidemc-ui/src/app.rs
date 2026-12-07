@@ -3255,19 +3255,21 @@ impl OxideApp {
             }
             Message::CopyConsoleLogs => {
                 let vi = self.i18n().is_vi();
-                let text_blob = self
-                    .logs
-                    .iter()
-                    .map(|e| {
-                        format!(
-                            "[{}] [{}] {}",
-                            e.timestamp.format("%H:%M:%S"),
-                            e.source,
-                            e.message
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let text_blob = oxidemc_core::security::redact_sensitive_text(
+                    &self
+                        .logs
+                        .iter()
+                        .map(|e| {
+                            format!(
+                                "[{}] [{}] {}",
+                                e.timestamp.format("%H:%M:%S"),
+                                e.source,
+                                e.message
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
                 let count = self.logs.len();
                 self.set_banner(
                     StatusKind::Success,
