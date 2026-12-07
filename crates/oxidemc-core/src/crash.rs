@@ -57,10 +57,14 @@ fn is_benign_non_crash_line(msg: &str) -> bool {
     {
         return true;
     }
-    // Harmless Offline-mode Mojang profile/attributes 401 probe
+    // Harmless Offline-mode Mojang profile/attributes & Realms 401 probes
     if lower.contains("failed to fetch user properties")
         || (lower.contains("invalidcredentialsexception") && lower.contains("401"))
         || lower.contains("path=/player/attributes")
+        || lower.contains("failed to fetch realms")
+        || lower.contains("couldn't connect to realms")
+        || lower.contains("realmsserviceexception")
+        || lower.contains("failed to parse into signedjwt")
     {
         return true;
     }

@@ -26,6 +26,9 @@ const GRADIENT: [[f64; 3]; 16] = [
 
 const ROUND_OFF: f64 = 33_554_432.0;
 
+/// Exact coordinate scaling factor used by Minecraft's `NormalNoise.getValue(x, y, z)`.
+pub const NORMAL_NOISE_INPUT_FACTOR: f64 = 1.018_126_888_217_522_7;
+
 #[inline(always)]
 fn fade(t: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
@@ -329,6 +332,54 @@ mod tests {
                         0.0,
                     )
                     * 0.125;
+        assert_eq!(got.to_bits(), expected.to_bits());
+    }
+
+    #[test]
+    fn fused_normal_noise_matches_two_perlin_samplers_bit_exact() {
+        let mut p = [0u8; 512];
+        for (i, slot) in p.iter_mut().enumerate() {
+            *slot = ((i * 29 + 11) & 255) as u8;
+        }
+        let first = CompiledPerlinNoise::from_octaves(
+            2,
+            &[1, 1],
+            &[1.0, 0.5],
+            &[3.5, 11.2],
+            &[7.1, 19.8],
+            &[2.3, 41.0],
+            &p,
+            0.25,
+            0.5,
+        )
+        .unwrap();
+        let second = CompiledPerlinNoise::from_octaves(
+            2,
+            &[1, 1],
+            &[1.0, 0.5],
+            &[17.4, 29.1],
+            &[13.6, 5.4],
+            &[8.9, 63.2],
+            &p,
+            0.25,
+            0.5,
+        )
+        .unwrap();
+        let (x, y, z, vf) = (45.25, 68.5, -19.75, 0.166_666_666_666_666_66);
+        let expected = (first.sample_3d(x, y, z)
+            + second.sample_3d(
+                x * NORMAL_NOISE_INPUT_FACTOR,
+                y * NORMAL_NOISE_INPUT_FACTOR,
+                z * NORMAL_NOISE_INPUT_FACTOR,
+            ))
+            * vf;
+        let h1 = Box::into_raw(Box::new(first)) as usize as u64;
+        let h2 = Box::into_raw(Box::new(second)) as usize as u64;
+        let got = unsafe { crate::ffi::oxidemc_normal_noise_sample(h1, h2, vf, x, y, z) };
+        unsafe {
+            crate::ffi::oxidemc_perlin_free(h1);
+            crate::ffi::oxidemc_perlin_free(h2);
+        }
         assert_eq!(got.to_bits(), expected.to_bits());
     }
 }

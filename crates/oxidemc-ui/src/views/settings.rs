@@ -334,8 +334,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 .on_toggle(Message::EnableAotCacheToggled),
             toggler(app.config.auto_sync_companion_mod)
                 .label(i18n.t(
-                    "Auto-sync Oxide Companion Mod (Java 25 FFM ABI v3 + Rust Mixins) for Oxide/Fabric/Quilt instances",
-                    "Tự đồng bộ Oxide Companion Mod (Java 25 FFM ABI v3 + Mixin Rust) cho instance Oxide/Fabric/Quilt"
+                    "Auto-sync Oxide Companion Mod (Java 25 FFM ABI v4 + Rust Mixins + F3 HUD) for Oxide/Fabric/Quilt instances",
+                    "Tự đồng bộ Oxide Companion Mod (Java 25 FFM ABI v4 + Mixin Rust + HUD F3) cho instance Oxide/Fabric/Quilt"
                 ))
                 .on_toggle(Message::AutoSyncCompanionToggled),
             container(
@@ -343,7 +343,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     row![
                         column![
                             text(format!(
-                                "Rust Native FFM Engine (ABI v3): {native_status}"
+                                "Rust Native FFM Engine (ABI v4): {native_status}"
                             ))
                             .size(12)
                             .color(p.accent),

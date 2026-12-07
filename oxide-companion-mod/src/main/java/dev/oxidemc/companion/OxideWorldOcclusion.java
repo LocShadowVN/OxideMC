@@ -37,6 +37,13 @@ public final class OxideWorldOcclusion {
     private static volatile double lastCamX;
     private static volatile double lastCamY;
     private static volatile double lastCamZ;
+    private static volatile long lastCamUpdateMs;
+
+    private static volatile boolean camFallbackReady;
+    private static volatile boolean camFallbackFailed;
+    private static Method mMcGetInstance;
+    private static Field fMcPlayer;
+    private static MethodHandle mhFallbackPlayerX, mhFallbackPlayerEyeY, mhFallbackPlayerZ, mhFallbackPlayerSpec;
 
     // Primitive lock-free open-addressing cache: keys[slot]=id, vals[slot]=(tsMs << 2) | (occluded ? 3 : 1)
     private static final int[] ENTITY_CACHE_KEYS = new int[CACHE_SIZE];
@@ -101,6 +108,56 @@ public final class OxideWorldOcclusion {
         lastCamX = x;
         lastCamY = y;
         lastCamZ = z;
+        lastCamUpdateMs = System.currentTimeMillis();
+    }
+
+    /**
+     * Lightweight 50ms-throttled player camera lookup so `FastParticleCullMixin` still culls distant
+     * particles cleanly even when `EntityCulling` supersedes our entity occlusion scanner.
+     */
+    private static void refreshCameraIfStale() {
+        long now = System.currentTimeMillis();
+        if ((now - lastCamUpdateMs) < 50L) {
+            return;
+        }
+        lastCamUpdateMs = now;
+        if (camFallbackFailed) {
+            return;
+        }
+        try {
+            if (!camFallbackReady) {
+                synchronized (OxideWorldOcclusion.class) {
+                    if (!camFallbackReady && !camFallbackFailed) {
+                        Class<?> mcCls = Class.forName("net.minecraft.client.Minecraft");
+                        mMcGetInstance = mcCls.getMethod("getInstance");
+                        fMcPlayer = mcCls.getField("player");
+                        camFallbackReady = true;
+                    }
+                }
+            }
+            Object mc = mMcGetInstance.invoke(null);
+            if (mc == null) {
+                return;
+            }
+            Object player = fMcPlayer.get(mc);
+            if (player == null) {
+                return;
+            }
+            if (mhFallbackPlayerX == null) {
+                MethodHandles.Lookup lookup = MethodHandles.lookup();
+                Class<?> pCls = player.getClass();
+                mhFallbackPlayerX = lookup.unreflect(pCls.getMethod("getX")).asType(MethodType.methodType(double.class, Object.class));
+                mhFallbackPlayerEyeY = lookup.unreflect(pCls.getMethod("getEyeY")).asType(MethodType.methodType(double.class, Object.class));
+                mhFallbackPlayerZ = lookup.unreflect(pCls.getMethod("getZ")).asType(MethodType.methodType(double.class, Object.class));
+                mhFallbackPlayerSpec = lookup.unreflect(pCls.getMethod("isSpectator")).asType(MethodType.methodType(boolean.class, Object.class));
+            }
+            lastCamX = (double) mhFallbackPlayerX.invokeExact(player);
+            lastCamY = (double) mhFallbackPlayerEyeY.invokeExact(player);
+            lastCamZ = (double) mhFallbackPlayerZ.invokeExact(player);
+            playerSpectator = (boolean) mhFallbackPlayerSpec.invokeExact(player);
+        } catch (Throwable ignored) {
+            camFallbackFailed = true;
+        }
     }
 
     /**
@@ -165,6 +222,7 @@ public final class OxideWorldOcclusion {
                     boolean cachedOccluded = (packed & 2L) != 0L;
                     if (cachedOccluded) {
                         CULLED_ENTITIES.incrementAndGet();
+                        OxideMetrics.incEntityCulled();
                     }
                     return cachedOccluded;
                 }
@@ -179,6 +237,7 @@ public final class OxideWorldOcclusion {
             ENTITY_CACHE_VALS[slot] = (now << 2) | (occluded ? 3L : 1L);
             if (occluded) {
                 CULLED_ENTITIES.incrementAndGet();
+                OxideMetrics.incEntityCulled();
             }
             return occluded;
         } catch (Throwable ignored) {
@@ -228,6 +287,7 @@ public final class OxideWorldOcclusion {
                     boolean cachedOccluded = (packed & 2L) != 0L;
                     if (cachedOccluded) {
                         CULLED_BLOCK_ENTITIES.incrementAndGet();
+                        OxideMetrics.incBlockEntityCulled();
                     }
                     return cachedOccluded;
                 }
@@ -242,6 +302,7 @@ public final class OxideWorldOcclusion {
             BE_CACHE_VALS[slot] = (now << 2) | (occluded ? 3L : 1L);
             if (occluded) {
                 CULLED_BLOCK_ENTITIES.incrementAndGet();
+                OxideMetrics.incBlockEntityCulled();
             }
             return occluded;
         } catch (Throwable ignored) {
@@ -253,10 +314,11 @@ public final class OxideWorldOcclusion {
      * Fast distance + Rust 3D DDA occlusion check when spawning a client particle.
      */
     public static boolean shouldCullParticle(Object particle) {
-        if (playerSpectator || particle == null) {
+        if (particle == null) {
             return false;
         }
-        if (!ensureParticleHandles(particle)) {
+        refreshCameraIfStale();
+        if (playerSpectator || !ensureParticleHandles(particle)) {
             return false;
         }
         try {
@@ -279,6 +341,7 @@ public final class OxideWorldOcclusion {
             }
             if (distSq > MAX_PARTICLE_DIST_SQ) {
                 CULLED_PARTICLES.incrementAndGet();
+                OxideMetrics.incParticleCulled();
                 return true;
             }
             if (!scannerReady) {
@@ -294,6 +357,7 @@ public final class OxideWorldOcclusion {
             );
             if (occluded) {
                 CULLED_PARTICLES.incrementAndGet();
+                OxideMetrics.incParticleCulled();
             }
             return occluded;
         } catch (Throwable ignored) {

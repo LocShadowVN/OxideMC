@@ -197,22 +197,46 @@ impl GameLogEntry {
             &message.replace('\t', "    ").replace('\r', ""),
         );
         let trimmed = message.trim_start();
+        if trimmed.is_empty() {
+            return Self {
+                timestamp: Utc::now(),
+                level: LogLevel::Info,
+                source: source.into(),
+                message,
+            };
+        }
         let upper = message.to_ascii_uppercase();
 
-        // 1. Known benign noise (JVM AOT warnings, Linux X11 Compose warnings, Offline-mode Mojang 401)
+        // 1. Known benign noise (JVM AOT/Unsafe warnings, Linux GTK/Mesa/X11 Compose warnings, Offline Mojang/Realms 401)
         let is_jvm_aot_warn = upper.contains("[WARNING][AOT]")
             || upper.contains("[WARNING][CDS]")
             || (upper.contains("SKIPPING ") && upper.contains("SIGNED JAR"));
-        let is_jvm_aot_info = upper.contains("[INFO][AOT]") || upper.contains("[INFO][CDS]");
-        let is_xkb_compose = upper.contains("XKBCOMMON: ERROR:") && upper.contains("/COMPOSE:");
+        let is_jvm_aot_info = upper.contains("[INFO][AOT]")
+            || upper.contains("[INFO][CDS]")
+            || upper.starts_with("ATTENTION:");
+        let is_driver_or_gtk_warn = upper.contains("GTK-WARNING")
+            || upper.contains("MESA-INTEL: WARNING:")
+            || upper.contains("MESA: WARNING:")
+            || (upper.contains("XKBCOMMON: ERROR:") && upper.contains("/COMPOSE:"));
+        let is_jvm_deprecation_warn = upper.starts_with("WARNING:")
+            || upper.contains("SUN.MISC.UNSAFE")
+            || upper.contains("TERMINALLY DEPRECATED METHOD");
         let is_offline_auth_probe = upper.contains("FAILED TO FETCH USER PROPERTIES")
             || (upper.contains("INVALIDCREDENTIALSEXCEPTION") && upper.contains("401"))
-            || upper.contains("PATH=/PLAYER/ATTRIBUTES");
+            || upper.contains("PATH=/PLAYER/ATTRIBUTES")
+            || upper.contains("FAILED TO FETCH REALMS")
+            || upper.contains("COULDN'T CONNECT TO REALMS")
+            || upper.contains("REALMSSERVICEEXCEPTION")
+            || upper.contains("FAILED TO PARSE INTO SIGNEDJWT");
         let is_mod_tree_line = trimmed.starts_with("|-- ") || trimmed.starts_with("\\-- ");
 
         let level = if is_jvm_aot_info || is_mod_tree_line {
             LogLevel::Info
-        } else if is_jvm_aot_warn || is_xkb_compose || is_offline_auth_probe {
+        } else if is_jvm_aot_warn
+            || is_driver_or_gtk_warn
+            || is_jvm_deprecation_warn
+            || is_offline_auth_probe
+        {
             LogLevel::Warn
         } else if upper.contains("/ERROR]")
             || upper.contains("[ERROR")
@@ -1454,6 +1478,46 @@ mod tests {
             GameLogEntry::classify(
                 "Test",
                 "xkbcommon: ERROR: /usr/share/X11/locale/vi_VN.tcvn/Compose:13:30: string literal is not a valid UTF-8 string".into(),
+                true
+            )
+            .level,
+            LogLevel::Warn
+        );
+        assert_eq!(
+            GameLogEntry::classify("Test", String::new(), true).level,
+            LogLevel::Info
+        );
+        assert_eq!(
+            GameLogEntry::classify(
+                "Test",
+                "ATTENTION: default value of option vblank_mode overridden by environment.".into(),
+                true
+            )
+            .level,
+            LogLevel::Info
+        );
+        assert_eq!(
+            GameLogEntry::classify(
+                "Test",
+                "MESA-INTEL: warning: Haswell Vulkan support is incomplete".into(),
+                true
+            )
+            .level,
+            LogLevel::Warn
+        );
+        assert_eq!(
+            GameLogEntry::classify(
+                "Test",
+                "WARNING: A terminally deprecated method in sun.misc.Unsafe has been called".into(),
+                true
+            )
+            .level,
+            LogLevel::Warn
+        );
+        assert_eq!(
+            GameLogEntry::classify(
+                "Test",
+                "[18:20:14] [Download-2/ERROR]: Failed to fetch Realms feature flags".into(),
                 true
             )
             .level,

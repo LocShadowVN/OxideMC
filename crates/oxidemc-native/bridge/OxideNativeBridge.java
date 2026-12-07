@@ -11,7 +11,7 @@ import java.nio.file.Path;
  * ImprovedNoise) and `Linker.Option.critical(false)` for lock-free zero-allocation leaf math (PerlinNoise).
  */
 public final class OxideNativeBridge {
-    public static final int EXPECTED_ABI_VERSION = 3;
+    public static final int EXPECTED_ABI_VERSION = 4;
     public static final int SECTION_VOLUME = 4096;
     public static final int QUAD_BYTE_SIZE = 8;
 
@@ -42,6 +42,7 @@ public final class OxideNativeBridge {
     private final MethodHandle perlinCreate;
     private final MethodHandle perlinSample;
     private final MethodHandle perlinSampleEx;
+    private final MethodHandle normalNoiseSample;
     private final MethodHandle perlinFree;
 
     public OxideNativeBridge(Path libraryPath) {
@@ -241,6 +242,17 @@ public final class OxideNativeBridge {
             ),
             CRITICAL_NO_HEAP
         );
+        this.normalNoiseSample = LINKER.downcallHandle(
+            lookup.find("oxidemc_normal_noise_sample").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE
+            ),
+            CRITICAL_NO_HEAP
+        );
         this.perlinFree = LINKER.downcallHandle(
             lookup.find("oxidemc_perlin_free").orElseThrow(),
             FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG)
@@ -426,6 +438,17 @@ public final class OxideNativeBridge {
     ) throws Throwable {
         return (double) perlinSampleEx.invokeExact(
             handle, x, y, z, yScale, yMax, (byte) (useFixedY ? 1 : 0)
+        );
+    }
+
+    public double normalNoiseSample(
+        long firstHandle,
+        long secondHandle,
+        double valueFactor,
+        double x, double y, double z
+    ) throws Throwable {
+        return (double) normalNoiseSample.invokeExact(
+            firstHandle, secondHandle, valueFactor, x, y, z
         );
     }
 

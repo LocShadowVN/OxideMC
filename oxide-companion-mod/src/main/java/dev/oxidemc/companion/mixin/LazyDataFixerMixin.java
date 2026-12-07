@@ -1,5 +1,6 @@
 package dev.oxidemc.companion.mixin;
 
+import dev.oxidemc.companion.OxideMetrics;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -26,6 +27,7 @@ public abstract class LazyDataFixerMixin {
         Executor executor,
         CallbackInfoReturnable<CompletableFuture<?>> cir
     ) {
+        OxideMetrics.markDfuSkipped();
         cir.setReturnValue(CompletableFuture.completedFuture(null));
     }
 }

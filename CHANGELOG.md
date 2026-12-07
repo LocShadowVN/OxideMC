@@ -2,6 +2,22 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.7.0] — 2026-12-07
+
+### Added
+- **Live F3 Debug HUD Telemetry (`OxideDebugHudMixin` + `OxideMetrics`)**: Displays live `OxideEngine v0.7.0 (Rust ABI v4 • N Mixins)` and real-time lock-free `LongAdder` counters (`Chunks`, `Noise`, `Particles`, `Occluded`, `Threads`) right on Minecraft 26.x's F3 screen alongside Sodium & ImmediatelyFast, plus a concise Console telemetry line after startup.
+- **Creative-Flight Thread Priority Governor (`OxideThreadGovernor`)**: Lock-free `ThreadGroup.enumerate` scheduler prioritizing `Render thread` (`MAX_PRIORITY`) while demoting background chunk-gen workers (`Worker-Main-*`, `IO-Worker-*`, `Chunk Render Task Executor*`) to `MIN_PRIORITY` and easing `Server thread` on `<=4`-thread CPUs — reducing FPS drops when flying fast in Creative mode on 2-core CPUs.
+- **Fused Rust Dual-Perlin `NormalNoise` Acceleration (`oxidemc-native` ABI v4 + `RustNormalNoiseMixin`)**: Evaluates both `first` and `second` octave stacks (`16–32` octaves) of `NormalNoise.getValue(x, y, z)` in a single zero-allocation `Linker.Option.critical(false)` Rust call with 100% IEEE-754 bit-exact world-gen parity.
+
+### Fixed
+- **Active Rust Mixins Coverage**: Split `RustPerlinNoiseMixin` (`getValue(DDD)D`) from optional deprecated `RustPerlinNoiseExMixin` (`getValue(DDDDDZ)D`) so core Rust Perlin noise never gets skipped if a Minecraft version removes the deprecated 6-arg overload.
+- **Particle Culling Alongside `EntityCulling`**: Added lightweight 50ms-throttled player camera lookup in `OxideWorldOcclusion` so `FastParticleCullMixin` still culls distant particles even when `EntityCulling` replaces our chunk scanner.
+- **Zero-Noise Console Output**:
+  - Passed `--sun-misc-unsafe-memory-access=allow` on Java 24/25 (JEP 498) to suppress Sodium's 4 `sun.misc.Unsafe::putFloat` deprecation warnings.
+  - Classified empty stderr lines, `Gtk-WARNING`, `MESA-INTEL: warning`, `ATTENTION: vblank_mode`, `WARNING: sun.misc.Unsafe`, and offline-mode Realms `SignedJWT: 0` probes as `INFO`/`WARN` instead of red `[ERR]`.
+
+---
+
 ## [0.6.1] — 2026-12-07
 
 ### Performance (Low-End Dual-Core / Intel HD iGPU Overhaul)

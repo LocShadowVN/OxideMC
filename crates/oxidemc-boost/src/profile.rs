@@ -202,6 +202,10 @@ pub fn build_runtime_plan_with_options(
     // 0. Java 22+/25 Project Panama FFM native bridge hook (`oxidemc-native`)
     if java_major >= 22 {
         jvm.push("--enable-native-access=ALL-UNNAMED".to_string());
+        if java_major >= 24 {
+            // Suppress JEP 498 sun.misc.Unsafe deprecation warning spam from Sodium/LWJGL on Java 24/25
+            jvm.push("--sun-misc-unsafe-memory-access=allow".to_string());
+        }
         if let Some(native_lib) = locate_native_bridge_lib() {
             jvm.push(format!("-Doxidemc.native.lib={}", native_lib.display()));
             notes.push(format!(
@@ -422,6 +426,7 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
         "-XX:AOTCacheOutput=",
         "-XX:AOTMode=",
         "-Xlog:aot=",
+        "--sun-misc-unsafe-memory-access=",
     ];
 
     spec.jvm_args.retain(|arg| {

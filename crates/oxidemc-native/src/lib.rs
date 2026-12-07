@@ -17,4 +17,4 @@ pub mod noise;
 pub mod occlusion;
 pub mod palette;
 
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;

@@ -27,6 +27,13 @@ public final class OxidePerlinBridge {
     private static Method mAmpSize;
     private static Method mAmpGetDouble;
 
+    private static volatile boolean normalFieldsResolved;
+    private static Field fNormalFirst;
+    private static Field fNormalSecond;
+    private static Field fNormalValueFactor;
+
+    public record NormalNoiseData(long firstHandle, long secondHandle, double valueFactor) {}
+
     private OxidePerlinBridge() {}
 
     private static final class ReleaseAction implements Runnable {
@@ -151,6 +158,47 @@ public final class OxidePerlinBridge {
             }
         } catch (Throwable ignored) {
             return 0L;
+        }
+    }
+
+    private static synchronized void ensureNormalFields(Object normalNoise) throws Throwable {
+        if (normalFieldsResolved) {
+            return;
+        }
+        Class<?> cls = normalNoise.getClass();
+        fNormalFirst = cls.getDeclaredField("first");
+        fNormalFirst.setAccessible(true);
+        fNormalSecond = cls.getDeclaredField("second");
+        fNormalSecond.setAccessible(true);
+        fNormalValueFactor = cls.getDeclaredField("valueFactor");
+        fNormalValueFactor.setAccessible(true);
+        normalFieldsResolved = true;
+    }
+
+    /**
+     * Compile both `first` and `second` PerlinNoise stacks inside a Minecraft `NormalNoise`
+     * into a fused zero-allocation Rust dual-Perlin call (`null` on fallback).
+     */
+    public static NormalNoiseData compileNormalNoise(Object normalNoise) {
+        if (normalNoise == null || OxideCompanionMod.bridgeOrInit() == null) {
+            return null;
+        }
+        try {
+            ensureNormalFields(normalNoise);
+            Object first = fNormalFirst.get(normalNoise);
+            Object second = fNormalSecond.get(normalNoise);
+            double valueFactor = fNormalValueFactor.getDouble(normalNoise);
+            long h1 = compileHandle(first);
+            if (h1 == 0L) {
+                return null;
+            }
+            long h2 = compileHandle(second);
+            if (h2 == 0L) {
+                return null;
+            }
+            return new NormalNoiseData(h1, h2, valueFactor);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 }

@@ -2,6 +2,7 @@ package dev.oxidemc.companion.mixin;
 
 import dev.oxidemc.bridge.OxideNativeBridge;
 import dev.oxidemc.companion.OxideCompanionMod;
+import dev.oxidemc.companion.OxideMetrics;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -40,6 +41,7 @@ public abstract class RustBitStorageMixin {
         try {
             long unpacked = bridge.unpackBitStorageU32(this.data, this.bits, this.size, out);
             if (unpacked == (long) this.size) {
+                OxideMetrics.incBitStorage();
                 ci.cancel();
             }
         } catch (Throwable ignored) {

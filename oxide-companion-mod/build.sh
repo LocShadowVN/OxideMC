@@ -23,4 +23,4 @@ cp "$SCRIPT_DIR/src/main/resources/fabric.mod.json" "$CLASSES_DIR/fabric.mod.jso
 cp "$SCRIPT_DIR/src/main/resources/oxide-companion.mixins.json" "$CLASSES_DIR/oxide-companion.mixins.json"
 
 jar cf "$JAR_PATH" -C "$CLASSES_DIR" .
-echo "Built $JAR_PATH (ABI v3 + Mixins)"
+echo "Built $JAR_PATH (ABI v4 + Mixins + F3 HUD)"

@@ -6,7 +6,7 @@ use crate::ABI_VERSION;
 use crate::frustum::Frustum;
 use crate::greedy_mesh::{GreedyQuad, SECTION_VOLUME, greedy_mesh_section};
 use crate::morton::morton3d_encode;
-use crate::noise::{CompiledPerlinNoise, improved_noise_sample};
+use crate::noise::{CompiledPerlinNoise, NORMAL_NOISE_INPUT_FACTOR, improved_noise_sample};
 use crate::occlusion::{global_world_grid, is_ray_occluded};
 use crate::palette::{
     pack_bitstorage_u32, pack_palette_indices, unpack_bitstorage_u32, unpack_palette_indices,
@@ -504,6 +504,31 @@ pub unsafe extern "C" fn oxidemc_perlin_sample_ex(
     }
     let ptr = handle as usize as *const CompiledPerlinNoise;
     unsafe { (*ptr).sample_3d_ex(x, y, z, y_scale, y_max, use_fixed_y != 0) }
+}
+
+/// Fused lock-free, zero-allocation dual-Perlin `NormalNoise.getValue(x, y, z)` evaluation (ABI v4).
+/// Evaluates both `first` and `second` octave stacks in a single FFM `critical(false)` call.
+///
+/// # Safety
+/// `first_handle` and `second_handle` must be live handles returned by `oxidemc_perlin_create` (or `0`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_normal_noise_sample(
+    first_handle: u64,
+    second_handle: u64,
+    value_factor: f64,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> f64 {
+    if first_handle == 0 || second_handle == 0 {
+        return 0.0;
+    }
+    let first = unsafe { &*(first_handle as usize as *const CompiledPerlinNoise) };
+    let second = unsafe { &*(second_handle as usize as *const CompiledPerlinNoise) };
+    let d = x * NORMAL_NOISE_INPUT_FACTOR;
+    let e = y * NORMAL_NOISE_INPUT_FACTOR;
+    let f = z * NORMAL_NOISE_INPUT_FACTOR;
+    (first.sample_3d(x, y, z) + second.sample_3d(d, e, f)) * value_factor
 }
 
 /// Release a compiled `PerlinNoise` handle created by `oxidemc_perlin_create`.

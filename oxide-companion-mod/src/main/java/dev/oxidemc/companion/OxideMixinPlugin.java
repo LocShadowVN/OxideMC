@@ -47,11 +47,14 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         boolean apply = switch (shortName) {
             case "LazyDataFixerMixin" -> checkLazyDfu(targetClassName);
             case "RustBitStorageMixin" -> checkBitStorage(targetClassName);
-            case "RustPerlinNoiseMixin" -> checkPerlinNoise(targetClassName);
+            case "RustPerlinNoiseMixin" -> checkPerlinNoise(targetClassName, false);
+            case "RustPerlinNoiseExMixin" -> checkPerlinNoise(targetClassName, true);
+            case "RustNormalNoiseMixin" -> checkNormalNoise(targetClassName);
             case "RustEntityOcclusionMixin" -> checkEntityOcclusion(targetClassName);
             case "RustBlockEntityOcclusionMixin" -> checkBlockEntityOcclusion(targetClassName, false);
             case "RustBlockEntityOcclusionV2Mixin" -> checkBlockEntityOcclusion(targetClassName, true);
             case "FastParticleCullMixin" -> checkParticleCull(targetClassName);
+            case "OxideDebugHudMixin" -> checkDebugHud(targetClassName);
             default -> false;
         };
 
@@ -93,7 +96,24 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
             && hasField(cn, "size", "I");
     }
 
-    private boolean checkPerlinNoise(String target) {
+    private boolean checkPerlinNoise(String target, boolean sixArgOverload) {
+        if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
+            return false;
+        }
+        if (!hasNativeLibConfigured()) {
+            return false;
+        }
+        ClassNode cn = loadNode(target);
+        String desc = sixArgOverload ? "(DDDDDZ)D" : "(DDD)D";
+        return cn != null
+            && hasMethod(cn, "getValue", desc)
+            && hasFieldName(cn, "noiseLevels")
+            && hasFieldName(cn, "amplitudes")
+            && hasField(cn, "lowestFreqInputFactor", "D")
+            && hasField(cn, "lowestFreqValueFactor", "D");
+    }
+
+    private boolean checkNormalNoise(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
             return false;
         }
@@ -103,11 +123,21 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         ClassNode cn = loadNode(target);
         return cn != null
             && hasMethod(cn, "getValue", "(DDD)D")
-            && hasMethod(cn, "getValue", "(DDDDDZ)D")
-            && hasFieldName(cn, "noiseLevels")
-            && hasFieldName(cn, "amplitudes")
-            && hasField(cn, "lowestFreqInputFactor", "D")
-            && hasField(cn, "lowestFreqValueFactor", "D");
+            && hasFieldName(cn, "first")
+            && hasFieldName(cn, "second")
+            && hasField(cn, "valueFactor", "D");
+    }
+
+    private boolean checkDebugHud(String target) {
+        if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.hud", "true"))) {
+            return false;
+        }
+        ClassNode cn = loadNode(target);
+        return cn != null && hasMethod(
+            cn,
+            "display",
+            "(Lnet/minecraft/client/gui/components/debug/DebugScreenDisplayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/chunk/LevelChunk;Lnet/minecraft/world/level/chunk/LevelChunk;)V"
+        );
     }
 
     private boolean checkEntityOcclusion(String target) {
@@ -228,6 +258,10 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
                 || ENABLED.contains("RustBlockEntityOcclusionMixin")
                 || ENABLED.contains("RustBlockEntityOcclusionV2Mixin");
         }
+    }
+
+    public static int enabledCount() {
+        return ENABLED.size();
     }
 
     public static String summary() {

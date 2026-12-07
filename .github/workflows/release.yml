@@ -58,7 +58,7 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - name: Build Oxide Companion Mod (.jar, Java 25 FFM ABI v3 + Mixins)
+      - name: Build Oxide Companion Mod (.jar, Java 25 FFM ABI v4 + Mixins)
         shell: bash
         run: sh oxide-companion-mod/build.sh
 

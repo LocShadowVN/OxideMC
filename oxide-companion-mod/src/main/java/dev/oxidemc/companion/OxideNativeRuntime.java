@@ -115,7 +115,7 @@ public final class OxideNativeRuntime {
             throw new IllegalStateException("ABI v3 World Occlusion Grid self-test expected occluded AABB");
         }
 
-        // 4. ABI v3 Multi-octave Perlin Noise handle create/sample/free
+        // 4. ABI v4 Multi-octave Perlin & Fused NormalNoise create/sample/free
         try (Arena local = Arena.ofConfined()) {
             MemorySegment mask = local.allocateFrom(ValueLayout.JAVA_BYTE, (byte) 1);
             MemorySegment amps = local.allocateFrom(ValueLayout.JAVA_DOUBLE, 1.0);
@@ -129,12 +129,13 @@ public final class OxideNativeRuntime {
             MemorySegment perms = local.allocateFrom(ValueLayout.JAVA_BYTE, perm);
             long handle = bridge.perlinCreate(1L, mask, amps, xos, yos, zos, perms, 0.5, 1.0);
             if (handle == 0L) {
-                throw new IllegalStateException("ABI v3 Perlin handle creation failed");
+                throw new IllegalStateException("ABI v4 Perlin handle creation failed");
             }
             try {
                 double n = bridge.perlinSample(handle, 1.25, 64.0, -3.5);
-                if (!Double.isFinite(n)) {
-                    throw new IllegalStateException("ABI v3 Perlin returned non-finite value");
+                double nn = bridge.normalNoiseSample(handle, handle, 0.16666666666666666, 1.25, 64.0, -3.5);
+                if (!Double.isFinite(n) || !Double.isFinite(nn)) {
+                    throw new IllegalStateException("ABI v4 Noise returned non-finite value");
                 }
             } finally {
                 bridge.perlinFree(handle);

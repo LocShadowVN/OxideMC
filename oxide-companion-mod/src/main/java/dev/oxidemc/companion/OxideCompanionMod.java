@@ -17,6 +17,7 @@ public final class OxideCompanionMod {
 
     public static void onInitializeClient() {
         ensureInitialized();
+        OxideThreadGovernor.start();
         if (runtime != null && OxideMixinPlugin.needsWorldOcclusionScanner()) {
             OxideWorldOcclusion.startBackgroundScanner();
         }
