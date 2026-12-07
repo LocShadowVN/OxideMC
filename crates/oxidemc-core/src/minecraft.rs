@@ -1,16 +1,20 @@
 use crate::auth::Account;
 use crate::config::LauncherConfig;
-use crate::download::{Checksum, DownloadProgress, DownloadTask, download_batch, download_file};
+use crate::download::{
+    Checksum, DownloadProgress, DownloadTask, download_batch, download_batch_fast, download_file,
+    download_file_fast,
+};
 use crate::instance::Instance;
 use crate::java::{
     discover_java_runtimes, install_adoptium_jre, required_java_major, select_best_java,
 };
-use crate::loaders::{fetch_loader_profile, maven_coord_to_path};
+use crate::loaders::{fetch_loader_profile_cached, maven_coord_to_path};
 use crate::paths::LauncherPaths;
 use crate::{APP_NAME, APP_VERSION, CoreError, CoreResult};
 use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as Sha2Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -190,17 +194,49 @@ pub struct GameLogEntry {
 impl GameLogEntry {
     pub fn classify(source: impl Into<String>, message: String, is_stderr: bool) -> Self {
         let message = message.replace('\t', "    ").replace('\r', "");
+        let trimmed = message.trim_start();
         let upper = message.to_ascii_uppercase();
-        let level = if is_stderr
-            || upper.contains("/ERROR]")
+
+        // 1. Known benign noise (JVM AOT warnings, Linux X11 Compose warnings, Offline-mode Mojang 401)
+        let is_jvm_aot_warn = upper.contains("[WARNING][AOT]")
+            || upper.contains("[WARNING][CDS]")
+            || (upper.contains("SKIPPING ") && upper.contains("SIGNED JAR"));
+        let is_jvm_aot_info = upper.contains("[INFO][AOT]") || upper.contains("[INFO][CDS]");
+        let is_xkb_compose = upper.contains("XKBCOMMON: ERROR:") && upper.contains("/COMPOSE:");
+        let is_offline_auth_probe = upper.contains("FAILED TO FETCH USER PROPERTIES")
+            || (upper.contains("INVALIDCREDENTIALSEXCEPTION") && upper.contains("401"))
+            || upper.contains("PATH=/PLAYER/ATTRIBUTES");
+        let is_mod_tree_line = trimmed.starts_with("|-- ") || trimmed.starts_with("\\-- ");
+
+        let level = if is_jvm_aot_info || is_mod_tree_line {
+            LogLevel::Info
+        } else if is_jvm_aot_warn || is_xkb_compose || is_offline_auth_probe {
+            LogLevel::Warn
+        } else if upper.contains("/ERROR]")
             || upper.contains("[ERROR")
-            || upper.contains("EXCEPTION")
-            || upper.contains("CRASH")
+            || upper.contains("[ERROR][")
             || upper.contains("~~ERROR~~")
+            || upper.contains("/FATAL]")
+            || upper.contains("MINECRAFT HAS CRASHED")
+            || upper.contains("EXCEPTION IN THREAD")
+            || upper.contains("A FATAL ERROR HAS BEEN DETECTED")
         {
             LogLevel::Error
         } else if upper.contains("/WARN]") || upper.contains("[WARN") {
             LogLevel::Warn
+        } else if upper.contains("/INFO]") || upper.contains("[INFO]") {
+            LogLevel::Info
+        } else if is_stderr {
+            // Stack trace continuation lines for offline 401 or generic stderr
+            if upper.contains("AUTHLIB.EXCEPTIONS.")
+                || upper.contains("MINECRAFTCLIENTHTTPEXCEPTION")
+            {
+                LogLevel::Warn
+            } else {
+                LogLevel::Error
+            }
+        } else if upper.contains("EXCEPTION:") || upper.contains("CAUSED BY:") {
+            LogLevel::Error
         } else {
             LogLevel::Info
         };
@@ -385,6 +421,7 @@ pub async fn fetch_version_details(
 }
 
 /// Prepare all game files (client JAR, libraries, loader libraries, natives, assets, Java) and build a `LaunchSpec`.
+/// Uses fast size/fingerprint checks on already-cached files for rapid startup.
 pub async fn prepare_launch(
     http: &Client,
     paths: &LauncherPaths,
@@ -392,6 +429,18 @@ pub async fn prepare_launch(
     instance: &Instance,
     account: &Account,
     progress_tx: Option<mpsc::UnboundedSender<DownloadProgress>>,
+) -> CoreResult<LaunchSpec> {
+    prepare_launch_inner(http, paths, config, instance, account, progress_tx, false).await
+}
+
+async fn prepare_launch_inner(
+    http: &Client,
+    paths: &LauncherPaths,
+    config: &LauncherConfig,
+    instance: &Instance,
+    account: &Account,
+    progress_tx: Option<mpsc::UnboundedSender<DownloadProgress>>,
+    verify_strict: bool,
 ) -> CoreResult<LaunchSpec> {
     let send_stage = |label: &str| {
         if let Some(tx) = &progress_tx {
@@ -410,17 +459,19 @@ pub async fn prepare_launch(
     ));
     let details = fetch_version_details(http, paths, &instance.mc_version).await?;
 
-    // 1. Resolve Mod Loader profile (Fabric / Quilt) if applicable
+    // 1. Resolve Mod Loader profile (disk-cached Fabric / Quilt profile avoids network latency)
     let loader_profile = if instance.loader != crate::instance::ModLoader::Vanilla {
         send_stage(&format!(
             "Loading {} profile...",
             instance.loader.display_name()
         ));
-        fetch_loader_profile(
+        fetch_loader_profile_cached(
             http,
+            paths,
             instance.loader,
             &instance.mc_version,
             instance.loader_version.as_deref(),
+            verify_strict,
         )
         .await?
     } else {
@@ -573,22 +624,36 @@ pub async fn prepare_launch(
 
     classpath_entries.push(("client".to_string(), client_jar));
 
-    // Download libraries & client JAR concurrently
+    // Download libraries & client JAR concurrently (fast size check on normal launch, strict SHA-1 on repair)
     send_stage("Downloading libraries & Minecraft client...");
-    download_batch(
-        http.clone(),
-        tasks,
-        config.download_concurrency,
-        progress_tx.clone(),
-    )
-    .await?;
+    if verify_strict {
+        download_batch(
+            http.clone(),
+            tasks,
+            config.download_concurrency,
+            progress_tx.clone(),
+        )
+        .await?;
+    } else {
+        download_batch_fast(
+            http.clone(),
+            tasks,
+            config.download_concurrency,
+            progress_tx.clone(),
+        )
+        .await?;
+    }
 
-    // 4. Download asset index & assets
+    // 4. Download asset index & assets (fast verified stamp skips 4000 stat() calls on warm launches)
     send_stage("Verifying game assets...");
     let index_path = paths
         .assets_dir()
         .join("indexes")
         .join(format!("{}.json", details.asset_index.id));
+    let asset_stamp_path = paths
+        .assets_dir()
+        .join("indexes")
+        .join(format!("{}.verified", details.asset_index.id));
     let index_task = DownloadTask {
         url: details.asset_index.url.clone(),
         dest: index_path.clone(),
@@ -596,63 +661,100 @@ pub async fn prepare_launch(
         expected_size: Some(details.asset_index.size),
         label: format!("asset-index-{}.json", details.asset_index.id),
     };
-    download_file(http, &index_task, None).await?;
-
-    let index_raw = tokio::fs::read_to_string(&index_path).await?;
-    let asset_index: AssetIndexFile = serde_json::from_str(&index_raw)?;
-    let mut asset_tasks = Vec::new();
-    for (name, obj) in asset_index.objects {
-        if obj.hash.len() < 2 {
-            continue;
-        }
-        let prefix = &obj.hash[..2];
-        let dest = paths
-            .assets_dir()
-            .join("objects")
-            .join(prefix)
-            .join(&obj.hash);
-        if dest.exists() {
-            continue;
-        }
-        asset_tasks.push(DownloadTask {
-            url: format!(
-                "https://resources.download.minecraft.net/{prefix}/{}",
-                obj.hash
-            ),
-            dest,
-            checksum: Some(Checksum::Sha1(obj.hash)),
-            expected_size: Some(obj.size),
-            label: format!("asset: {name}"),
-        });
-    }
-    if !asset_tasks.is_empty() {
-        download_batch(
-            http.clone(),
-            asset_tasks,
-            config.download_concurrency,
-            progress_tx.clone(),
-        )
-        .await?;
+    if verify_strict {
+        download_file(http, &index_task, None).await?;
+    } else {
+        download_file_fast(http, &index_task, None).await?;
     }
 
-    // 5. Extract native libraries into instance/natives (both legacy & modern LWJGL/SDL natives)
+    let expected_stamp = format!("{}:{}", details.asset_index.sha1, details.asset_index.size);
+    let assets_already_verified = !verify_strict
+        && std::fs::read_to_string(&asset_stamp_path)
+            .map(|s| s.trim() == expected_stamp)
+            .unwrap_or(false);
+
+    if !assets_already_verified {
+        let index_raw = tokio::fs::read_to_string(&index_path).await?;
+        let asset_index: AssetIndexFile = serde_json::from_str(&index_raw)?;
+        let assets_objects = paths.assets_dir().join("objects");
+        let asset_tasks = tokio::task::spawn_blocking(move || {
+            let mut missing = Vec::new();
+            for (name, obj) in asset_index.objects {
+                if obj.hash.len() < 2 {
+                    continue;
+                }
+                let prefix = &obj.hash[..2];
+                let dest = assets_objects.join(prefix).join(&obj.hash);
+                if !verify_strict && dest.is_file() {
+                    continue;
+                }
+                missing.push(DownloadTask {
+                    url: format!(
+                        "https://resources.download.minecraft.net/{prefix}/{}",
+                        obj.hash
+                    ),
+                    dest,
+                    checksum: Some(Checksum::Sha1(obj.hash)),
+                    expected_size: Some(obj.size),
+                    label: format!("asset: {name}"),
+                });
+            }
+            missing
+        })
+        .await
+        .map_err(|e| CoreError::InvalidState(format!("Asset scan failed: {e}")))?;
+
+        if !asset_tasks.is_empty() {
+            if verify_strict {
+                download_batch(
+                    http.clone(),
+                    asset_tasks,
+                    config.download_concurrency,
+                    progress_tx.clone(),
+                )
+                .await?;
+            } else {
+                download_batch_fast(
+                    http.clone(),
+                    asset_tasks,
+                    config.download_concurrency,
+                    progress_tx.clone(),
+                )
+                .await?;
+            }
+        }
+        let _ = tokio::fs::write(&asset_stamp_path, &expected_stamp).await;
+    }
+
+    // 5. Extract native libraries into instance/natives (fingerprinted to skip redundant 20MB unzip on repeat launches)
     let game_dir = instance.game_dir(paths);
     let natives_dir = game_dir.join("natives");
     tokio::fs::create_dir_all(&natives_dir).await?;
     if !native_jars.is_empty() || !modern_native_jars.is_empty() {
-        send_stage("Extracting native libraries...");
-        let natives_dir_clone = natives_dir.clone();
-        tokio::task::spawn_blocking(move || -> CoreResult<()> {
-            for jar in native_jars {
-                extract_natives_jar(&jar, &natives_dir_clone)?;
-            }
-            for jar in modern_native_jars {
-                extract_modern_natives_jar(&jar, &natives_dir_clone)?;
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|e| CoreError::InvalidState(format!("Natives extract failed: {e}")))??;
+        let fp_path = natives_dir.join(".extracted.fp");
+        let natives_fp = compute_natives_fingerprint(&native_jars, &modern_native_jars);
+        let natives_up_to_date = !verify_strict
+            && std::fs::read_to_string(&fp_path)
+                .map(|s| s.trim() == natives_fp)
+                .unwrap_or(false)
+            && dir_has_shared_native_libs(&natives_dir);
+
+        if !natives_up_to_date {
+            send_stage("Extracting native libraries...");
+            let natives_dir_clone = natives_dir.clone();
+            tokio::task::spawn_blocking(move || -> CoreResult<()> {
+                for jar in native_jars {
+                    extract_natives_jar(&jar, &natives_dir_clone)?;
+                }
+                for jar in modern_native_jars {
+                    extract_modern_natives_jar(&jar, &natives_dir_clone)?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| CoreError::InvalidState(format!("Natives extract failed: {e}")))??;
+            let _ = tokio::fs::write(&fp_path, &natives_fp).await;
+        }
     }
 
     // 6. Build JVM and Game arguments
@@ -831,7 +933,7 @@ pub async fn repair_instance_files(
     if natives_dir.exists() {
         let _ = tokio::fs::remove_dir_all(&natives_dir).await;
     }
-    // Also clear cached version JSON so fresh Mojang metadata is fetched
+    // Clear cached version JSON so fresh Mojang metadata is fetched
     let ver_json = paths
         .versions_dir()
         .join(&instance.mc_version)
@@ -839,7 +941,33 @@ pub async fn repair_instance_files(
     if ver_json.exists() {
         let _ = tokio::fs::remove_file(&ver_json).await;
     }
-    prepare_launch(http, paths, config, instance, account, progress_tx).await
+    prepare_launch_inner(http, paths, config, instance, account, progress_tx, true).await
+}
+
+fn compute_natives_fingerprint(legacy: &[PathBuf], modern: &[PathBuf]) -> String {
+    let mut entries: Vec<String> = legacy
+        .iter()
+        .chain(modern.iter())
+        .map(|p| {
+            let len = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            format!("{}|{}", p.display(), len)
+        })
+        .collect();
+    entries.sort();
+    let mut hasher = Sha256::new();
+    for line in entries {
+        hasher.update(line.as_bytes());
+        hasher.update(b"\n");
+    }
+    hex::encode(hasher.finalize())
+}
+
+fn dir_has_shared_native_libs(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    rd.flatten()
+        .any(|e| e.file_name().to_str().is_some_and(is_shared_native_lib))
 }
 
 /// Find the most recent Minecraft crash report file in `<game_dir>/crash-reports/`.
@@ -1265,5 +1393,52 @@ mod tests {
         assert!(!entry.message.contains('\r'));
         assert!(entry.message.starts_with("    SDL Platform:"));
         assert_eq!(entry.level, LogLevel::Error);
+
+        // Fabric mod tree, Sodium WARN, AOT signed-jar warning, offline 401 & xkbcommon Compose must NOT be Error
+        assert_eq!(
+            GameLogEntry::classify(
+                "Test",
+                "    |-- fabric-crash-report-info-v1 1.0.9+fcdff87f5d".into(),
+                false
+            )
+            .level,
+            LogLevel::Info
+        );
+        assert_eq!(
+            GameLogEntry::classify(
+                "Test",
+                "[21:06:33] [main/WARN]: Sodium has applied one or more workarounds [NO_ERROR_CONTEXT_UNSUPPORTED]".into(),
+                true
+            )
+            .level,
+            LogLevel::Warn
+        );
+        assert_eq!(
+            GameLogEntry::classify(
+                "Test",
+                "[165,421s][warning][aot] Skipping net/fabricmc/loader/impl/discovery/ModResolutionException: Signed JAR".into(),
+                true
+            )
+            .level,
+            LogLevel::Warn
+        );
+        assert_eq!(
+            GameLogEntry::classify(
+                "Test",
+                "[21:06:57] [Download-2/ERROR]: Failed to fetch user properties".into(),
+                true
+            )
+            .level,
+            LogLevel::Warn
+        );
+        assert_eq!(
+            GameLogEntry::classify(
+                "Test",
+                "xkbcommon: ERROR: /usr/share/X11/locale/vi_VN.tcvn/Compose:13:30: string literal is not a valid UTF-8 string".into(),
+                true
+            )
+            .level,
+            LogLevel::Warn
+        );
     }
 }

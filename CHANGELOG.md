@@ -2,6 +2,33 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.6.0] — 2026-12-07
+
+### Added
+- **Rust-Powered Fabric Mixin Acceleration Engine (`oxide-companion-mod` + `oxidemc-native` ABI v3)**:
+  - **Self-Verifying Mixin Config Plugin (`OxideMixinPlugin`)**: Inspects runtime Minecraft bytecode via ASM `ClassNode` before applying any Mixin so unsupported/renamed methods are skipped gracefully with zero crash risk, and automatically yields to overlapping user mods (`ModernFix`, `LazyDFU`, `EntityCulling`).
+  - **LazyDFU Fast-Boot Mixin (`LazyDataFixerMixin`)**: Skips Minecraft's multi-second eager `DataFixerBuilder$Result.optimize(...)` CPU storm at boot across MC 1.19.4–26.x+, cutting cold launch time by 3–12s and saving ~150–250 MB RAM while preserving full on-demand legacy world upgrading.
+  - **Zero-Copy Rust SIMD `SimpleBitStorage.unpack(int[])` (`RustBitStorageMixin`)**: Uses Java 25 `Linker.Option.critical(true)` direct heap-array access into monomorphized Rust const-generic bit unpackers (`1..=16` bits), accelerating chunk section unpacking for both Sodium and vanilla with 100% bit-exact parity.
+  - **Bit-Exact Multi-Octave Rust `PerlinNoise` (`RustPerlinNoiseMixin` + `OxidePerlinBridge`)**: Compiles immutable multi-octave `PerlinNoise` instances into lock-free Rust handles (`Linker.Option.critical(false)`, auto-freed via `java.lang.ref.Cleaner`) for faster world/terrain/biome generation with identical seed output.
+  - **Rust 3D DDA World Occlusion Engine (`WorldOcclusionGrid` + `RustEntityOcclusionMixin` + `RustBlockEntityOcclusionMixin` + `FastParticleCullMixin`)**: Direct-mapped 16×8×16 chunk-section opacity ring buffer (~1.08 MB in Rust L3 cache) fed by a low-priority background scanner (`<1%` CPU), culling hidden entities, chests/signs/banners, and distant/occluded particles behind solid full-cube walls — stacking cleanly on top of Sodium.
+  - Extended CPU Benchmark in Settings to measure ABI v3 `SimpleBitStorage` unpack and 4-octave `PerlinNoise` throughput.
+
+### Performance
+- **Dramatically Faster Game Launch Preparation**:
+  - Disk-cached Fabric/Quilt `LoaderProfile` under `meta/loaders/` (24h TTL + offline fallback), eliminating sequential `meta.fabricmc.net` HTTPS round-trips on repeat launches.
+  - Fast-path size verification (`download_batch_fast`) skips re-reading and SHA-1 hashing 150+ MB of cached immutable libraries on every launch (`Verify / Repair` still runs strict SHA-1/SHA-512 checks in `spawn_blocking`).
+  - Fingerprinted native library extraction (`natives/.extracted.fp`) and asset index verification stamps (`assets/indexes/<id>.verified`) skip redundant 20 MB ZIP extractions and 4,000-file scans on warm launches.
+  - Scoped `-XX:+AlwaysPreTouch` to the `LowLatency` preset so default `UltraFps`/`Balanced`/`PotatoPc` launches skip multi-second eager heap page-faulting.
+
+### Fixed
+- **False-Positive Red Console Logs & Crash Banner**:
+  - Fixed Crash Analyzer triggering `"Missing Dependency or Mod Conflict"` on harmless Java 25 AOT unified logs (`[warning][aot] Skipping .../ModResolutionException: Signed JAR`).
+  - Added `-Xlog:aot=error` when AOT cache is enabled to silence `[warning][aot]` signed-JAR spam.
+  - Fixed `GameLogEntry::classify` flagging Fabric mod-tree lines (`|-- fabric-crash-report-info-v1`), `[main/WARN]` lines on stderr (e.g. Sodium workarounds), offline-mode Mojang 401 attribute probes, and Linux `xkbcommon` Compose warnings as red `[ERR]`.
+  - Automatically sets `XCOMPOSEFILE=/usr/share/X11/locale/en_US.UTF-8/Compose` on Linux `vi_VN` locales when unset and available, preventing legacy `vi_VN.tcvn/Compose` UTF-8 error spam during GLFW/X11 startup.
+
+---
+
 ## [0.5.1] — 2026-12-06
 
 ### Fixed

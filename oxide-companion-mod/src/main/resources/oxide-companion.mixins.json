@@ -1,0 +1,21 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.oxidemc.companion.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "dev.oxidemc.companion.OxideMixinPlugin",
+  "mixins": [
+    "LazyDataFixerMixin",
+    "RustBitStorageMixin",
+    "RustPerlinNoiseMixin"
+  ],
+  "client": [
+    "RustEntityOcclusionMixin",
+    "RustBlockEntityOcclusionMixin",
+    "RustBlockEntityOcclusionV2Mixin",
+    "FastParticleCullMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

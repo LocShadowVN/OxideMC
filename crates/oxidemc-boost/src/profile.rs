@@ -282,7 +282,10 @@ pub fn build_runtime_plan_with_options(
     if java_major >= 17 {
         jvm.push("-XX:+UseStringDeduplication".to_string());
     }
-    if hw.total_ram_mb >= 12_000 && max_ram_mb <= (hw.total_ram_mb as u32 / 2) {
+    if hw.total_ram_mb >= 12_000
+        && max_ram_mb <= (hw.total_ram_mb as u32 / 2)
+        && preset == BoostPreset::LowLatency
+    {
         jvm.push("-XX:+AlwaysPreTouch".to_string());
         notes
             .push("Heap memory pre-touch enabled (eliminates mid-game OS page faults)".to_string());
@@ -291,6 +294,21 @@ pub fn build_runtime_plan_with_options(
     // 4. GPU & OS low-latency driver environment variables (Linux)
     #[cfg(target_os = "linux")]
     {
+        // Avoid Linux libxkbcommon legacy vi_VN.tcvn/Compose UTF-8 error spam on Vietnamese locales
+        if std::env::var_os("XCOMPOSEFILE").is_none() {
+            let locale = std::env::var("LC_ALL")
+                .or_else(|_| std::env::var("LC_CTYPE"))
+                .or_else(|_| std::env::var("LANG"))
+                .unwrap_or_default();
+            let en_compose = Path::new("/usr/share/X11/locale/en_US.UTF-8/Compose");
+            if locale.to_ascii_lowercase().starts_with("vi_vn") && en_compose.is_file() {
+                env.insert(
+                    "XCOMPOSEFILE".into(),
+                    en_compose.to_string_lossy().into_owned(),
+                );
+            }
+        }
+
         match hw.gpu_vendor {
             GpuVendor::Nvidia => {
                 env.insert("__GL_THREADED_OPTIMIZATIONS".into(), "1".into());
@@ -346,6 +364,7 @@ fn compute_aot_fingerprint(spec: &LaunchSpec) -> String {
         if arg.starts_with("-XX:AOTCache=")
             || arg.starts_with("-XX:AOTCacheOutput=")
             || arg.starts_with("-XX:AOTMode=")
+            || arg.starts_with("-Xlog:aot=")
         {
             continue;
         }
@@ -381,6 +400,7 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
         "-XX:AOTCache=",
         "-XX:AOTCacheOutput=",
         "-XX:AOTMode=",
+        "-Xlog:aot=",
     ];
 
     spec.jvm_args.retain(|arg| {
@@ -429,6 +449,7 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
             !a.starts_with("-XX:AOTCache=")
                 && !a.starts_with("-XX:AOTCacheOutput=")
                 && !a.starts_with("-XX:AOTMode=")
+                && !a.starts_with("-Xlog:aot=")
         });
 
         let aot_pos = spec
@@ -436,6 +457,8 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
             .iter()
             .take_while(|a| a.starts_with("-Xm"))
             .count();
+        // Silence harmless `[warning][aot] Skipping ...: Signed JAR` JVM unified logging noise
+        spec.jvm_args.insert(aot_pos, "-Xlog:aot=error".to_string());
         if cache_valid {
             spec.jvm_args
                 .insert(aot_pos, format!("-XX:AOTCache={}", cache_file.display()));

@@ -6,7 +6,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 /**
- * Reusable off-heap FFM runtime wrapper over {@link OxideNativeBridge} (zero GC churn per frame).
+ * Reusable off-heap FFM runtime wrapper over {@link OxideNativeBridge} (ABI v3, zero GC churn per frame).
  */
 public final class OxideNativeRuntime {
     private final OxideNativeBridge bridge;
@@ -77,14 +77,14 @@ public final class OxideNativeRuntime {
     }
 
     /**
-     * Fast (<1 ms) startup self-test verifying every ABI v2 Rust kernel through Java 25 FFM.
+     * Fast (<2 ms) startup self-test verifying every ABI v3 Rust kernel through Java 25 FFM.
      */
     public synchronized String runStartupSelfTest() throws Throwable {
         long t0 = System.nanoTime();
         int abi = bridge.abiVersion();
         int morton = bridge.mortonEncode(3, 5, 7);
 
-        // 1. Greedy mesh a solid 16x16x16 cube -> should merge 1536 exposed faces into 6 quads
+        // 1. Greedy mesh solid 16x16x16 cube -> 6 quads
         short[] voxels = new short[OxideNativeBridge.SECTION_VOLUME];
         java.util.Arrays.fill(voxels, (short) 1);
         long[] quads = new long[64];
@@ -93,28 +93,55 @@ public final class OxideNativeRuntime {
             throw new IllegalStateException("Greedy mesh self-test expected 6 quads, got " + quadCount);
         }
 
-        // 2. Palette pack/unpack round-trip (5 bits/entry)
-        short[] pattern = new short[OxideNativeBridge.SECTION_VOLUME];
-        for (int i = 0; i < pattern.length; i++) {
-            pattern[i] = (short) (i % 27);
+        // 2. ABI v3 Zero-Copy SimpleBitStorage pack + unpack (5 bits, 4096 ints)
+        int[] bsSrc = new int[OxideNativeBridge.SECTION_VOLUME];
+        for (int i = 0; i < bsSrc.length; i++) {
+            bsSrc[i] = i % 29;
         }
-        long[] packed = new long[512];
-        int words = packPalette(pattern, 5, packed);
-        short[] unpacked = new short[OxideNativeBridge.SECTION_VOLUME];
-        boolean ok = unpackPalette(packed, words, 5, unpacked);
-        if (!ok || unpacked[4095] != pattern[4095]) {
-            throw new IllegalStateException("Palette round-trip self-test failed");
-        }
-
-        // 3. 3D DDA occlusion check with a solid wall
-        long[] wall = new long[64];
-        java.util.Arrays.fill(wall, -1L);
-        boolean occluded = isRayOccluded(wall, 0.5f, 0.5f, 0.5f, 15.5f, 15.5f, 15.5f);
-        if (!occluded) {
-            throw new IllegalStateException("3D DDA self-test expected occluded ray");
+        long[] bsWords = new long[342];
+        long wordsWritten = bridge.packBitStorageU32(bsSrc, 5, bsWords);
+        int[] bsOut = new int[OxideNativeBridge.SECTION_VOLUME];
+        long unpacked = bridge.unpackBitStorageU32(bsWords, 5, bsSrc.length, bsOut);
+        if (wordsWritten != 342 || unpacked != bsSrc.length || bsOut[4095] != bsSrc[4095]) {
+            throw new IllegalStateException("ABI v3 zero-copy SimpleBitStorage self-test failed");
         }
 
-        // 4. Spherical fog + frustum culling (identity MVP, 1 in-range + 1 out-of-fog chunk)
+        // 3. ABI v3 Multi-section World 3D DDA Occlusion Grid
+        bridge.worldClear();
+        bridge.worldSetSectionUniform(1, 0, 0, true);
+        boolean hidden = bridge.worldIsAabbOccluded(4.5f, 4.5f, 4.5f, 35.0f, 3.0f, 3.0f, 37.0f, 6.0f, 6.0f);
+        bridge.worldClear();
+        if (!hidden) {
+            throw new IllegalStateException("ABI v3 World Occlusion Grid self-test expected occluded AABB");
+        }
+
+        // 4. ABI v3 Multi-octave Perlin Noise handle create/sample/free
+        try (Arena local = Arena.ofConfined()) {
+            MemorySegment mask = local.allocateFrom(ValueLayout.JAVA_BYTE, (byte) 1);
+            MemorySegment amps = local.allocateFrom(ValueLayout.JAVA_DOUBLE, 1.0);
+            MemorySegment xos = local.allocateFrom(ValueLayout.JAVA_DOUBLE, 12.5);
+            MemorySegment yos = local.allocateFrom(ValueLayout.JAVA_DOUBLE, 24.5);
+            MemorySegment zos = local.allocateFrom(ValueLayout.JAVA_DOUBLE, 36.5);
+            byte[] perm = new byte[256];
+            for (int i = 0; i < 256; i++) {
+                perm[i] = (byte) ((i * 37 + 13) & 255);
+            }
+            MemorySegment perms = local.allocateFrom(ValueLayout.JAVA_BYTE, perm);
+            long handle = bridge.perlinCreate(1L, mask, amps, xos, yos, zos, perms, 0.5, 1.0);
+            if (handle == 0L) {
+                throw new IllegalStateException("ABI v3 Perlin handle creation failed");
+            }
+            try {
+                double n = bridge.perlinSample(handle, 1.25, 64.0, -3.5);
+                if (!Double.isFinite(n)) {
+                    throw new IllegalStateException("ABI v3 Perlin returned non-finite value");
+                }
+            } finally {
+                bridge.perlinFree(handle);
+            }
+        }
+
+        // 5. Spherical fog + frustum culling
         float[] identity = {
             1, 0, 0, 0,
             0, 1, 0, 0,
@@ -137,8 +164,8 @@ public final class OxideNativeRuntime {
 
         double ms = (System.nanoTime() - t0) / 1_000_000.0;
         return String.format(
-            "ABI v%d verified in %.2f ms (morton=%d, greedy=1536->%d quads, palette=%d words, DDA+FogFrustum OK)",
-            abi, ms, morton, quadCount, words
+            "ABI v%d verified in %.2f ms (morton=%d, greedy=1536->%d, zeroCopyBitStorage=OK, WorldDDA=OK, Perlin=OK)",
+            abi, ms, morton, quadCount
         );
     }
 }

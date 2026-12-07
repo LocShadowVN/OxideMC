@@ -5,15 +5,22 @@ import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 
 /**
- * Java 25 Project Panama FFM bridge for `liboxidemc_native` (ABI v2).
+ * Java 25 Project Panama FFM bridge for `liboxidemc_native` (ABI v3).
+ *
+ * Uses `Linker.Option.critical(true)` for zero-copy heap-array SIMD kernels (SimpleBitStorage unpack/pack,
+ * ImprovedNoise) and `Linker.Option.critical(false)` for lock-free zero-allocation leaf math (PerlinNoise).
  */
 public final class OxideNativeBridge {
-    public static final int EXPECTED_ABI_VERSION = 2;
+    public static final int EXPECTED_ABI_VERSION = 3;
     public static final int SECTION_VOLUME = 4096;
     public static final int QUAD_BYTE_SIZE = 8;
 
     private static final Linker LINKER = Linker.nativeLinker();
+    private static final Linker.Option CRITICAL_NO_HEAP = Linker.Option.critical(false);
+    private static final Linker.Option CRITICAL_HEAP = Linker.Option.critical(true);
+
     private final SymbolLookup lookup;
+    // ABI v1/v2 kernels
     private final MethodHandle abiVersion;
     private final MethodHandle mortonEncode;
     private final MethodHandle cullSectionsBatch;
@@ -22,17 +29,33 @@ public final class OxideNativeBridge {
     private final MethodHandle isRayOccluded;
     private final MethodHandle packPaletteIndices;
     private final MethodHandle unpackPaletteIndices;
+    // ABI v3 live-Mixin kernels
+    private final MethodHandle unpackBitStorageU32;
+    private final MethodHandle packBitStorageU32;
+    private final MethodHandle worldClear;
+    private final MethodHandle worldSetSection;
+    private final MethodHandle worldSetSectionUniform;
+    private final MethodHandle worldIsAabbOccluded;
+    private final MethodHandle worldIsPointOccluded;
+    private final MethodHandle worldCullAabbsBatch;
+    private final MethodHandle improvedNoiseSample;
+    private final MethodHandle perlinCreate;
+    private final MethodHandle perlinSample;
+    private final MethodHandle perlinSampleEx;
+    private final MethodHandle perlinFree;
 
     public OxideNativeBridge(Path libraryPath) {
         this.lookup = SymbolLookup.libraryLookup(libraryPath, Arena.global());
 
         this.abiVersion = LINKER.downcallHandle(
             lookup.find("oxidemc_abi_version").orElseThrow(),
-            FunctionDescriptor.of(ValueLayout.JAVA_INT)
+            FunctionDescriptor.of(ValueLayout.JAVA_INT),
+            CRITICAL_NO_HEAP
         );
         this.mortonEncode = LINKER.downcallHandle(
             lookup.find("oxidemc_morton3d_encode").orElseThrow(),
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
+            CRITICAL_NO_HEAP
         );
         this.cullSectionsBatch = LINKER.downcallHandle(
             lookup.find("oxidemc_cull_sections_batch").orElseThrow(),
@@ -101,6 +124,132 @@ public final class OxideNativeBridge {
                 ValueLayout.JAVA_BYTE,
                 ValueLayout.ADDRESS
             )
+        );
+
+        // ABI v3 zero-copy critical heap kernels
+        this.unpackBitStorageU32 = LINKER.downcallHandle(
+            lookup.find("oxidemc_unpack_bitstorage_u32").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS
+            ),
+            CRITICAL_HEAP
+        );
+        this.packBitStorageU32 = LINKER.downcallHandle(
+            lookup.find("oxidemc_pack_bitstorage_u32").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_LONG
+            ),
+            CRITICAL_HEAP
+        );
+
+        // ABI v3 World 3D DDA Occlusion Grid (RwLock-backed -> safepoint-safe standard downcalls)
+        this.worldClear = LINKER.downcallHandle(
+            lookup.find("oxidemc_world_clear").orElseThrow(),
+            FunctionDescriptor.ofVoid()
+        );
+        this.worldSetSection = LINKER.downcallHandle(
+            lookup.find("oxidemc_world_set_section").orElseThrow(),
+            FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS
+            )
+        );
+        this.worldSetSectionUniform = LINKER.downcallHandle(
+            lookup.find("oxidemc_world_set_section_uniform").orElseThrow(),
+            FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_BYTE
+            )
+        );
+        this.worldIsAabbOccluded = LINKER.downcallHandle(
+            lookup.find("oxidemc_world_is_aabb_occluded").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_BYTE,
+                ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT,
+                ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT,
+                ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT
+            )
+        );
+        this.worldIsPointOccluded = LINKER.downcallHandle(
+            lookup.find("oxidemc_world_is_point_occluded").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_BYTE,
+                ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT,
+                ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT
+            )
+        );
+        this.worldCullAabbsBatch = LINKER.downcallHandle(
+            lookup.find("oxidemc_world_cull_aabbs_batch").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS
+            )
+        );
+
+        // ABI v3 Bit-Exact Perlin Noise kernels
+        this.improvedNoiseSample = LINKER.downcallHandle(
+            lookup.find("oxidemc_improved_noise_sample").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE
+            ),
+            CRITICAL_HEAP
+        );
+        this.perlinCreate = LINKER.downcallHandle(
+            lookup.find("oxidemc_perlin_create").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE
+            )
+        );
+        this.perlinSample = LINKER.downcallHandle(
+            lookup.find("oxidemc_perlin_sample").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE
+            ),
+            CRITICAL_NO_HEAP
+        );
+        this.perlinSampleEx = LINKER.downcallHandle(
+            lookup.find("oxidemc_perlin_sample_ex").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_BYTE
+            ),
+            CRITICAL_NO_HEAP
+        );
+        this.perlinFree = LINKER.downcallHandle(
+            lookup.find("oxidemc_perlin_free").orElseThrow(),
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG)
         );
     }
 
@@ -181,5 +330,114 @@ public final class OxideNativeBridge {
         MemorySegment outIndices4096
     ) throws Throwable {
         return ((byte) unpackPaletteIndices.invokeExact(words, wordLen, bitsPerEntry, outIndices4096)) != 0;
+    }
+
+    /** Zero-copy Java heap unpack matching `SimpleBitStorage.unpack(int[])`. */
+    public long unpackBitStorageU32(long[] words, int bits, int size, int[] out) throws Throwable {
+        return (long) unpackBitStorageU32.invokeExact(
+            MemorySegment.ofArray(words),
+            (long) words.length,
+            bits,
+            (long) size,
+            MemorySegment.ofArray(out)
+        );
+    }
+
+    /** Zero-copy Java heap pack matching `SimpleBitStorage`. */
+    public long packBitStorageU32(int[] src, int bits, long[] outWords) throws Throwable {
+        return (long) packBitStorageU32.invokeExact(
+            MemorySegment.ofArray(src),
+            (long) src.length,
+            bits,
+            MemorySegment.ofArray(outWords),
+            (long) outWords.length
+        );
+    }
+
+    public void worldClear() throws Throwable {
+        worldClear.invokeExact();
+    }
+
+    public void worldSetSection(int sx, int sy, int sz, MemorySegment bits64OffHeap) throws Throwable {
+        worldSetSection.invokeExact(sx, sy, sz, bits64OffHeap);
+    }
+
+    public void worldSetSectionUniform(int sx, int sy, int sz, boolean allOpaque) throws Throwable {
+        worldSetSectionUniform.invokeExact(sx, sy, sz, (byte) (allOpaque ? 1 : 0));
+    }
+
+    public boolean worldIsAabbOccluded(
+        float camX, float camY, float camZ,
+        float minX, float minY, float minZ,
+        float maxX, float maxY, float maxZ
+    ) throws Throwable {
+        return ((byte) worldIsAabbOccluded.invokeExact(
+            camX, camY, camZ, minX, minY, minZ, maxX, maxY, maxZ
+        )) != 0;
+    }
+
+    public boolean worldIsPointOccluded(
+        float camX, float camY, float camZ,
+        float px, float py, float pz
+    ) throws Throwable {
+        return ((byte) worldIsPointOccluded.invokeExact(camX, camY, camZ, px, py, pz)) != 0;
+    }
+
+    public long worldCullAabbsBatch(
+        float camX, float camY, float camZ,
+        MemorySegment minXs, MemorySegment minYs, MemorySegment minZs,
+        MemorySegment maxXs, MemorySegment maxYs, MemorySegment maxZs,
+        long count,
+        MemorySegment outVisible
+    ) throws Throwable {
+        return (long) worldCullAabbsBatch.invokeExact(
+            camX, camY, camZ, minXs, minYs, minZs, maxXs, maxYs, maxZs, count, outVisible
+        );
+    }
+
+    public double improvedNoiseSample(
+        byte[] perm256,
+        double xo, double yo, double zo,
+        double x, double y, double z,
+        double yScale, double yMax
+    ) throws Throwable {
+        return (double) improvedNoiseSample.invokeExact(
+            MemorySegment.ofArray(perm256), xo, yo, zo, x, y, z, yScale, yMax
+        );
+    }
+
+    public long perlinCreate(
+        long count,
+        MemorySegment presentMask,
+        MemorySegment amplitudes,
+        MemorySegment xos,
+        MemorySegment yos,
+        MemorySegment zos,
+        MemorySegment perms,
+        double lowestFreqInput,
+        double lowestFreqValue
+    ) throws Throwable {
+        return (long) perlinCreate.invokeExact(
+            count, presentMask, amplitudes, xos, yos, zos, perms, lowestFreqInput, lowestFreqValue
+        );
+    }
+
+    public double perlinSample(long handle, double x, double y, double z) throws Throwable {
+        return (double) perlinSample.invokeExact(handle, x, y, z);
+    }
+
+    public double perlinSampleEx(
+        long handle,
+        double x, double y, double z,
+        double yScale, double yMax,
+        boolean useFixedY
+    ) throws Throwable {
+        return (double) perlinSampleEx.invokeExact(
+            handle, x, y, z, yScale, yMax, (byte) (useFixedY ? 1 : 0)
+        );
+    }
+
+    public void perlinFree(long handle) throws Throwable {
+        perlinFree.invokeExact(handle);
     }
 }

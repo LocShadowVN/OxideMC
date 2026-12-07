@@ -6,8 +6,11 @@ use crate::ABI_VERSION;
 use crate::frustum::Frustum;
 use crate::greedy_mesh::{GreedyQuad, SECTION_VOLUME, greedy_mesh_section};
 use crate::morton::morton3d_encode;
-use crate::occlusion::is_ray_occluded;
-use crate::palette::{pack_palette_indices, unpack_palette_indices};
+use crate::noise::{CompiledPerlinNoise, improved_noise_sample};
+use crate::occlusion::{global_world_grid, is_ray_occluded};
+use crate::palette::{
+    pack_bitstorage_u32, pack_palette_indices, unpack_bitstorage_u32, unpack_palette_indices,
+};
 use std::slice;
 
 /// Return the native ABI version so Java companions can verify compatibility at startup.
@@ -211,4 +214,308 @@ pub unsafe extern "C" fn oxidemc_is_ray_occluded(
         [start_x, start_y, start_z],
         [end_x, end_y, end_z],
     ))
+}
+
+// ---------------------------------------------------------------------------
+// ABI v3 Zero-Copy Live Mixin Acceleration Kernels (Java 25 FFM critical())
+// ---------------------------------------------------------------------------
+
+/// SIMD-friendly unpack matching `net.minecraft.util.SimpleBitStorage.unpack(int[])`.
+/// Designed for Java 25 `Linker.Option.critical(true)` zero-copy direct heap array access.
+///
+/// # Safety
+/// `words` must point to `word_len` valid `u64` values; `out` must point to `size` valid `u32` slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_unpack_bitstorage_u32(
+    words: *const u64,
+    word_len: usize,
+    bits: u32,
+    size: usize,
+    out: *mut u32,
+) -> usize {
+    if words.is_null() || out.is_null() || word_len == 0 || size == 0 {
+        return 0;
+    }
+    let w_slice = unsafe { slice::from_raw_parts(words, word_len) };
+    let out_slice = unsafe { slice::from_raw_parts_mut(out, size) };
+    unpack_bitstorage_u32(w_slice, bits, size, out_slice)
+}
+
+/// Pack `u32` palette indices into non-spanning `u64` words matching `SimpleBitStorage`.
+///
+/// # Safety
+/// `src` must point to `size` valid `u32` values; `out_words` must point to `out_cap` valid `u64` slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_pack_bitstorage_u32(
+    src: *const u32,
+    size: usize,
+    bits: u32,
+    out_words: *mut u64,
+    out_cap: usize,
+) -> usize {
+    if src.is_null() || out_words.is_null() || size == 0 || out_cap == 0 {
+        return 0;
+    }
+    let src_slice = unsafe { slice::from_raw_parts(src, size) };
+    let out_slice = unsafe { slice::from_raw_parts_mut(out_words, out_cap) };
+    pack_bitstorage_u32(src_slice, bits, out_slice)
+}
+
+/// Clear the global 3D world occlusion ring grid in O(1) time (e.g. on dimension/world change).
+#[unsafe(no_mangle)]
+pub extern "C" fn oxidemc_world_clear() {
+    if let Ok(mut grid) = global_world_grid().write() {
+        grid.clear();
+    }
+}
+
+/// Upload a 512-byte (`64 * u64`) full-cube opacity bitset for world chunk section `(sx, sy, sz)`.
+///
+/// # Safety
+/// `bits64` must point to 64 contiguous `u64` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_world_set_section(sx: i32, sy: i32, sz: i32, bits64: *const u64) {
+    if bits64.is_null() {
+        return;
+    }
+    let slice_u64 = unsafe { slice::from_raw_parts(bits64, 64) };
+    let Ok(bits): Result<&[u64; 64], _> = slice_u64.try_into() else {
+        return;
+    };
+    if let Ok(mut grid) = global_world_grid().write() {
+        grid.set_section(sx, sy, sz, bits);
+    }
+}
+
+/// Mark a chunk section `(sx, sy, sz)` as uniformly transparent (`all_opaque == 0`) or solid (`!= 0`).
+#[unsafe(no_mangle)]
+pub extern "C" fn oxidemc_world_set_section_uniform(sx: i32, sy: i32, sz: i32, all_opaque: u8) {
+    if let Ok(mut grid) = global_world_grid().write() {
+        grid.set_section_uniform(sx, sy, sz, all_opaque != 0);
+    }
+}
+
+/// Multi-section 3D DDA occlusion check for an entity / block-entity AABB from camera `(cam_x, cam_y, cam_z)`.
+/// Returns `1` if fully occluded behind solid blocks, `0` if visible or uncertain.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn oxidemc_world_is_aabb_occluded(
+    cam_x: f32,
+    cam_y: f32,
+    cam_z: f32,
+    min_x: f32,
+    min_y: f32,
+    min_z: f32,
+    max_x: f32,
+    max_y: f32,
+    max_z: f32,
+) -> u8 {
+    let Ok(grid) = global_world_grid().read() else {
+        return 0;
+    };
+    u8::from(grid.is_aabb_occluded(
+        [cam_x, cam_y, cam_z],
+        [min_x, min_y, min_z],
+        [max_x, max_y, max_z],
+    ))
+}
+
+/// Multi-section 3D DDA line-of-sight occlusion check from camera to a single world point (e.g. particle).
+/// Returns `1` if occluded behind solid opaque blocks, `0` if visible.
+#[unsafe(no_mangle)]
+pub extern "C" fn oxidemc_world_is_point_occluded(
+    cam_x: f32,
+    cam_y: f32,
+    cam_z: f32,
+    px: f32,
+    py: f32,
+    pz: f32,
+) -> u8 {
+    let Ok(grid) = global_world_grid().read() else {
+        return 0;
+    };
+    u8::from(grid.is_ray_occluded([cam_x, cam_y, cam_z], [px, py, pz]))
+}
+
+/// Batch multi-section 3D DDA occlusion check for `count` AABBs stored as SoA float arrays.
+/// Writes `1` (visible) or `0` (occluded) into `out_visible`. Returns visible count.
+///
+/// # Safety
+/// All array pointers must be non-null and hold at least `count` elements.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn oxidemc_world_cull_aabbs_batch(
+    cam_x: f32,
+    cam_y: f32,
+    cam_z: f32,
+    min_xs: *const f32,
+    min_ys: *const f32,
+    min_zs: *const f32,
+    max_xs: *const f32,
+    max_ys: *const f32,
+    max_zs: *const f32,
+    count: usize,
+    out_visible: *mut u8,
+) -> usize {
+    if min_xs.is_null()
+        || min_ys.is_null()
+        || min_zs.is_null()
+        || max_xs.is_null()
+        || max_ys.is_null()
+        || max_zs.is_null()
+        || out_visible.is_null()
+        || count == 0
+    {
+        return 0;
+    }
+    let Ok(grid) = global_world_grid().read() else {
+        return count;
+    };
+    let min_x = unsafe { slice::from_raw_parts(min_xs, count) };
+    let min_y = unsafe { slice::from_raw_parts(min_ys, count) };
+    let min_z = unsafe { slice::from_raw_parts(min_zs, count) };
+    let max_x = unsafe { slice::from_raw_parts(max_xs, count) };
+    let max_y = unsafe { slice::from_raw_parts(max_ys, count) };
+    let max_z = unsafe { slice::from_raw_parts(max_zs, count) };
+    let vis = unsafe { slice::from_raw_parts_mut(out_visible, count) };
+
+    let cam = [cam_x, cam_y, cam_z];
+    let mut kept = 0usize;
+    for i in 0..count {
+        let visible = !grid.is_aabb_occluded(
+            cam,
+            [min_x[i], min_y[i], min_z[i]],
+            [max_x[i], max_y[i], max_z[i]],
+        );
+        vis[i] = u8::from(visible);
+        kept += usize::from(visible);
+    }
+    kept
+}
+
+/// Evaluate a single bit-exact Minecraft `ImprovedNoise` point.
+///
+/// # Safety
+/// `perm256` must point to 256 contiguous bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn oxidemc_improved_noise_sample(
+    perm256: *const u8,
+    xo: f64,
+    yo: f64,
+    zo: f64,
+    x: f64,
+    y: f64,
+    z: f64,
+    y_scale: f64,
+    y_max: f64,
+) -> f64 {
+    if perm256.is_null() {
+        return 0.0;
+    }
+    let slice_u8 = unsafe { slice::from_raw_parts(perm256, 256) };
+    let Ok(perm): Result<&[u8; 256], _> = slice_u8.try_into() else {
+        return 0.0;
+    };
+    improved_noise_sample(perm, xo, yo, zo, x, y, z, y_scale, y_max)
+}
+
+/// Compile a multi-octave `PerlinNoise` sampler into an immutable lock-free Rust handle (`u64`).
+/// Returns `0` on invalid input. Free with `oxidemc_perlin_free`.
+///
+/// # Safety
+/// All slices must be valid for `count` octaves (`perms` must have `count * 256` bytes).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn oxidemc_perlin_create(
+    count: usize,
+    present_mask: *const u8,
+    amplitudes: *const f64,
+    xos: *const f64,
+    yos: *const f64,
+    zos: *const f64,
+    perms: *const u8,
+    lowest_freq_input: f64,
+    lowest_freq_value: f64,
+) -> u64 {
+    if count == 0
+        || count > 64
+        || present_mask.is_null()
+        || amplitudes.is_null()
+        || xos.is_null()
+        || yos.is_null()
+        || zos.is_null()
+        || perms.is_null()
+    {
+        return 0;
+    }
+    let mask = unsafe { slice::from_raw_parts(present_mask, count) };
+    let amps = unsafe { slice::from_raw_parts(amplitudes, count) };
+    let xs = unsafe { slice::from_raw_parts(xos, count) };
+    let ys = unsafe { slice::from_raw_parts(yos, count) };
+    let zs = unsafe { slice::from_raw_parts(zos, count) };
+    let ps = unsafe { slice::from_raw_parts(perms, count * 256) };
+
+    match CompiledPerlinNoise::from_octaves(
+        count,
+        mask,
+        amps,
+        xs,
+        ys,
+        zs,
+        ps,
+        lowest_freq_input,
+        lowest_freq_value,
+    ) {
+        Some(compiled) => Box::into_raw(Box::new(compiled)) as usize as u64,
+        None => 0,
+    }
+}
+
+/// Lock-free, zero-allocation multi-octave 3D Perlin noise sample (`PerlinNoise.getValue(x, y, z)`).
+///
+/// # Safety
+/// `handle` must be a live handle returned by `oxidemc_perlin_create` (or `0`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_perlin_sample(handle: u64, x: f64, y: f64, z: f64) -> f64 {
+    if handle == 0 {
+        return 0.0;
+    }
+    let ptr = handle as usize as *const CompiledPerlinNoise;
+    unsafe { (*ptr).sample_3d(x, y, z) }
+}
+
+/// Lock-free extended multi-octave 3D Perlin noise sample (`PerlinNoise.getValue(x, y, z, yScale, yMax, useFixedY)`).
+///
+/// # Safety
+/// `handle` must be a live handle returned by `oxidemc_perlin_create` (or `0`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_perlin_sample_ex(
+    handle: u64,
+    x: f64,
+    y: f64,
+    z: f64,
+    y_scale: f64,
+    y_max: f64,
+    use_fixed_y: u8,
+) -> f64 {
+    if handle == 0 {
+        return 0.0;
+    }
+    let ptr = handle as usize as *const CompiledPerlinNoise;
+    unsafe { (*ptr).sample_3d_ex(x, y, z, y_scale, y_max, use_fixed_y != 0) }
+}
+
+/// Release a compiled `PerlinNoise` handle created by `oxidemc_perlin_create`.
+///
+/// # Safety
+/// `handle` must be `0` or a valid pointer previously returned by `oxidemc_perlin_create` and not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_perlin_free(handle: u64) {
+    if handle != 0 {
+        let ptr = handle as usize as *mut CompiledPerlinNoise;
+        unsafe {
+            drop(Box::from_raw(ptr));
+        }
+    }
 }

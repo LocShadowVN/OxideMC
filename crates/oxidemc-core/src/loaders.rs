@@ -1,9 +1,11 @@
 use crate::instance::ModLoader;
+use crate::paths::LauncherPaths;
 use crate::{CoreError, CoreResult};
 use reqwest::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, SystemTime};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoaderLibrary {
     pub name: String,
     pub url: String,
@@ -11,7 +13,7 @@ pub struct LoaderLibrary {
     pub sha1: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoaderProfile {
     pub main_class: String,
     pub libraries: Vec<LoaderLibrary>,
@@ -173,6 +175,81 @@ pub async fn fetch_loader_versions(
                 }
             }
             Ok(out)
+        }
+    }
+}
+
+/// Resolve and disk-cache a mod loader profile under `meta/loaders/` to eliminate network round-trips on launch.
+pub async fn fetch_loader_profile_cached(
+    http: &Client,
+    paths: &LauncherPaths,
+    loader: ModLoader,
+    mc_version: &str,
+    loader_version: Option<&str>,
+    force_refresh: bool,
+) -> CoreResult<Option<LoaderProfile>> {
+    if loader == ModLoader::Vanilla {
+        return Ok(None);
+    }
+    let cache_dir = paths.meta_dir().join("loaders");
+    let loader_key = match loader {
+        ModLoader::Oxide | ModLoader::Fabric => "fabric",
+        ModLoader::Quilt => "quilt",
+        ModLoader::NeoForge => "neoforge",
+        ModLoader::Forge => "forge",
+        ModLoader::Vanilla => "vanilla",
+    };
+    let ver_tag = loader_version
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("latest");
+    let safe_name = format!("{loader_key}_{mc_version}_{ver_tag}.json")
+        .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let cache_path = cache_dir.join(safe_name);
+
+    // Pinned versions stay valid indefinitely; "latest" cache refreshes after 24h (with offline fallback)
+    let is_fresh = if force_refresh || !cache_path.is_file() {
+        false
+    } else if ver_tag != "latest" {
+        true
+    } else {
+        cache_path
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
+            .is_some_and(|age| age < Duration::from_secs(24 * 3600))
+    };
+
+    if is_fresh
+        && let Ok(raw) = tokio::fs::read_to_string(&cache_path).await
+        && let Ok(profile) = serde_json::from_str::<LoaderProfile>(&raw)
+    {
+        return Ok(Some(profile));
+    }
+
+    match fetch_loader_profile(http, loader, mc_version, loader_version).await {
+        Ok(Some(profile)) => {
+            if let Ok(json) = serde_json::to_string(&profile) {
+                let _ = tokio::fs::create_dir_all(&cache_dir).await;
+                let _ = tokio::fs::write(&cache_path, json).await;
+            }
+            Ok(Some(profile))
+        }
+        Ok(None) => Ok(None),
+        Err(err) => {
+            // Offline resilience: fall back to stale disk cache if network is unreachable
+            if let Ok(raw) = tokio::fs::read_to_string(&cache_path).await
+                && let Ok(profile) = serde_json::from_str::<LoaderProfile>(&raw)
+            {
+                tracing::warn!(
+                    "Using cached {} loader profile for MC {} due to network error: {err}",
+                    loader.display_name(),
+                    mc_version
+                );
+                return Ok(Some(profile));
+            }
+            Err(err)
         }
     }
 }

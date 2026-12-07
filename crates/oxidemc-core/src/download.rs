@@ -65,13 +65,54 @@ pub fn verify_file(path: &Path, checksum: &Option<Checksum>) -> CoreResult<bool>
     Ok(matches)
 }
 
+/// Fast existence + size check for cached immutable libraries during normal launch.
+pub fn verify_file_fast(path: &Path, expected_size: Option<u64>) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    match expected_size {
+        Some(exp) if exp > 0 => meta.len() == exp,
+        _ => meta.len() > 0,
+    }
+}
+
 /// Download a single file with atomic `.part` swap, retries, and hash validation.
 pub async fn download_file(
     http: &Client,
     task: &DownloadTask,
     bytes_counter: Option<&Arc<AtomicU64>>,
 ) -> CoreResult<()> {
-    if verify_file(&task.dest, &task.checksum)? {
+    download_file_with_mode(http, task, bytes_counter, false).await
+}
+
+/// Fast-path download: skips re-hashing already cached files when file size matches metadata.
+pub async fn download_file_fast(
+    http: &Client,
+    task: &DownloadTask,
+    bytes_counter: Option<&Arc<AtomicU64>>,
+) -> CoreResult<()> {
+    download_file_with_mode(http, task, bytes_counter, true).await
+}
+
+async fn download_file_with_mode(
+    http: &Client,
+    task: &DownloadTask,
+    bytes_counter: Option<&Arc<AtomicU64>>,
+    fast_verify: bool,
+) -> CoreResult<()> {
+    let already_valid = if fast_verify {
+        verify_file_fast(&task.dest, task.expected_size)
+    } else {
+        let dest = task.dest.clone();
+        let checksum = task.checksum.clone();
+        tokio::task::spawn_blocking(move || verify_file(&dest, &checksum))
+            .await
+            .map_err(|e| CoreError::InvalidState(format!("File verify task failed: {e}")))??
+    };
+    if already_valid {
         return Ok(());
     }
 
@@ -163,12 +204,32 @@ async fn download_once(
     Ok(())
 }
 
-/// Download many files concurrently using bounded semaphore concurrency.
+/// Download many files concurrently using bounded semaphore concurrency (strict checksum verification).
 pub async fn download_batch(
     http: Client,
     tasks: Vec<DownloadTask>,
     concurrency: usize,
     progress_tx: Option<mpsc::UnboundedSender<DownloadProgress>>,
+) -> CoreResult<()> {
+    download_batch_with_mode(http, tasks, concurrency, progress_tx, false).await
+}
+
+/// Fast-path batch download: uses size-check on existing cached files and only hashes newly downloaded files.
+pub async fn download_batch_fast(
+    http: Client,
+    tasks: Vec<DownloadTask>,
+    concurrency: usize,
+    progress_tx: Option<mpsc::UnboundedSender<DownloadProgress>>,
+) -> CoreResult<()> {
+    download_batch_with_mode(http, tasks, concurrency, progress_tx, true).await
+}
+
+async fn download_batch_with_mode(
+    http: Client,
+    tasks: Vec<DownloadTask>,
+    concurrency: usize,
+    progress_tx: Option<mpsc::UnboundedSender<DownloadProgress>>,
+    fast_verify: bool,
 ) -> CoreResult<()> {
     let total = tasks.len();
     if total == 0 {
@@ -192,7 +253,7 @@ pub async fn download_batch(
                 .acquire()
                 .await
                 .map_err(|_| CoreError::InvalidState("Download semaphore closed".to_string()))?;
-            download_file(&http, &task, Some(&downloaded_bytes)).await?;
+            download_file_with_mode(&http, &task, Some(&downloaded_bytes), fast_verify).await?;
             let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
             if let Some(tx) = &progress_tx {
                 let _ = tx.send(DownloadProgress {

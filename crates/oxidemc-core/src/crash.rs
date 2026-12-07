@@ -33,10 +33,43 @@ pub fn analyze_crash_report_file(path: &Path, lang: Language) -> Option<CrashDia
     analyze_line_slice(&lines, lang)
 }
 
+fn is_benign_non_crash_line(msg: &str) -> bool {
+    let trimmed = msg.trim_start();
+    // Fabric/Quilt dependency tree listing lines (e.g. `|-- fabric-crash-report-info-v1`)
+    if trimmed.starts_with("|-- ") || trimmed.starts_with("\\-- ") {
+        return true;
+    }
+    let lower = msg.to_ascii_lowercase();
+    // Java 25 AOT / CDS informational & warning unified logs (e.g. Skipping ...: Signed JAR)
+    if lower.contains("[warning][aot]")
+        || lower.contains("[info][aot]")
+        || lower.contains("[warning][cds]")
+        || lower.contains("[info][cds]")
+        || (lower.contains("skipping ") && lower.contains("signed jar"))
+    {
+        return true;
+    }
+    // Harmless Offline-mode Mojang profile/attributes 401 probe
+    if lower.contains("failed to fetch user properties")
+        || (lower.contains("invalidcredentialsexception") && lower.contains("401"))
+        || lower.contains("path=/player/attributes")
+    {
+        return true;
+    }
+    // Harmless Linux X11 legacy Compose encoding warning (e.g. vi_VN.tcvn/Compose)
+    if lower.contains("xkbcommon: error:") && lower.contains("/compose:") {
+        return true;
+    }
+    false
+}
+
 fn analyze_line_slice(lines: &[&str], lang: Language) -> Option<CrashDiagnosis> {
     let vi = lang == Language::Vi;
 
     for &msg in lines {
+        if is_benign_non_crash_line(msg) {
+            continue;
+        }
         if msg.contains("UnsupportedClassVersionError") {
             let (java_en, java_vi) = if msg.contains("version 69.0") {
                 (
@@ -106,9 +139,20 @@ fn analyze_line_slice(lines: &[&str], lang: Language) -> Option<CrashDiagnosis> 
             });
         }
 
-        if msg.contains("AOTCache")
-            || msg.contains("AOT cache")
-            || msg.contains("shared archive file")
+        let lower = msg.to_ascii_lowercase();
+        let is_aot_error = lower.contains("[error][aot]")
+            || lower.contains("unable to use aot")
+            || lower.contains("an error has occurred while processing")
+            || lower.contains("shared archive file")
+            || ((lower.contains("aotcache") || lower.contains("aot cache"))
+                && (lower.contains("error")
+                    || lower.contains("fail")
+                    || lower.contains("cannot")
+                    || lower.contains("unable")
+                    || lower.contains("mismatch")
+                    || lower.contains("incompatible")
+                    || lower.contains("invalid")));
+        if is_aot_error
             || msg.contains("Unrecognized VM option")
             || msg.contains("Improperly specified VM option")
             || msg.contains("is experimental and must be enabled")
@@ -368,5 +412,37 @@ mod tests {
             true,
         )];
         assert!(analyze_logs(&mod_err).unwrap().title.contains("Mod"));
+    }
+
+    #[test]
+    fn ignores_benign_aot_signed_jar_and_offline_noise() {
+        let benign = vec![
+            GameLogEntry::classify(
+                "Test",
+                "[165,421s][warning][aot] Skipping net/fabricmc/loader/impl/discovery/ModResolutionException: Signed JAR".into(),
+                true,
+            ),
+            GameLogEntry::classify(
+                "Test",
+                "    |-- fabric-crash-report-info-v1 1.0.9+fcdff87f5d".into(),
+                false,
+            ),
+            GameLogEntry::classify(
+                "Test",
+                "[21:06:33] [main/WARN]: Sodium has applied one or more workarounds [NO_ERROR_CONTEXT_UNSUPPORTED]".into(),
+                true,
+            ),
+            GameLogEntry::classify(
+                "Test",
+                "[21:06:57] [Download-2/ERROR]: Failed to fetch user properties".into(),
+                true,
+            ),
+            GameLogEntry::classify(
+                "Test",
+                "xkbcommon: ERROR: /usr/share/X11/locale/vi_VN.tcvn/Compose:13:30: string literal is not a valid UTF-8 string".into(),
+                true,
+            ),
+        ];
+        assert!(analyze_logs(&benign).is_none());
     }
 }

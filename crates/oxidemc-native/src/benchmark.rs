@@ -8,8 +8,12 @@
 
 use crate::frustum::Frustum;
 use crate::greedy_mesh::{SECTION_VOLUME, greedy_mesh_section, voxel_index};
+use crate::noise::CompiledPerlinNoise;
 use crate::occlusion::{is_ray_occluded, pack_opaque_bitset};
-use crate::palette::{pack_palette_indices, packed_word_count, unpack_palette_indices};
+use crate::palette::{
+    pack_bitstorage_u32, pack_palette_indices, packed_word_count, unpack_bitstorage_u32,
+    unpack_palette_indices,
+};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -22,19 +26,22 @@ pub struct NativeBenchmarkReport {
     pub frustum_fog_mchunks_per_sec: f64,
     pub dda_mrays_per_sec: f64,
     pub palette_sections_per_sec: f64,
+    pub bitstorage_unpack_ksections_per_sec: f64,
+    pub perlin_msamples_per_sec: f64,
 }
 
 impl NativeBenchmarkReport {
     pub fn summary_line(&self) -> String {
         format!(
-            "Greedy Mesh: {}→{} quads (-{:.1}%, {:.1} µs/chunk) • Frustum+Fog: {:.1}M chunks/s • 3D DDA: {:.1}M rays/s • Palette Pack: {:.0}k chunks/s",
+            "Greedy Mesh: {}→{} quads (-{:.1}%, {:.1} µs) • Frustum+Fog: {:.1}M/s • 3D DDA: {:.1}M rays/s • BitStorage Unpack: {:.0}k chunks/s • Perlin 4-oct: {:.1}M/s",
             self.naive_quads,
             self.greedy_quads,
             self.quad_reduction_pct,
             self.greedy_us_per_section,
             self.frustum_fog_mchunks_per_sec,
             self.dda_mrays_per_sec,
-            self.palette_sections_per_sec / 1000.0
+            self.bitstorage_unpack_ksections_per_sec,
+            self.perlin_msamples_per_sec
         )
     }
 }
@@ -163,6 +170,52 @@ pub fn run_self_benchmark() -> NativeBenchmarkReport {
     let pal_elapsed = t3.elapsed().as_secs_f64().max(1e-9);
     let palette_sections_per_sec = pal_iters as f64 / pal_elapsed;
 
+    // 5. ABI v3 Zero-Copy SimpleBitStorage.unpack(int[4096]) benchmark (5-bit section)
+    let src_u32: Vec<u32> = section.iter().map(|&v| v as u32).collect();
+    let mut words_u32 = vec![0u64; SECTION_VOLUME.div_ceil(64 / 5)];
+    pack_bitstorage_u32(&src_u32, 5, &mut words_u32);
+    let mut dst_u32 = vec![0u32; SECTION_VOLUME];
+    let bs_iters = 4000usize;
+    let t4 = Instant::now();
+    for _ in 0..bs_iters {
+        black_box(unpack_bitstorage_u32(
+            black_box(&words_u32),
+            5,
+            SECTION_VOLUME,
+            &mut dst_u32,
+        ));
+    }
+    let bs_elapsed = t4.elapsed().as_secs_f64().max(1e-9);
+    let bitstorage_unpack_ksections_per_sec = (bs_iters as f64 / bs_elapsed) / 1000.0;
+
+    // 6. ABI v3 Multi-Octave 3D Perlin Noise benchmark (4 octaves)
+    let mut perms = vec![0u8; 4 * 256];
+    for (i, slot) in perms.iter_mut().enumerate() {
+        *slot = ((i * 53 + 17) & 255) as u8;
+    }
+    let perlin = CompiledPerlinNoise::from_octaves(
+        4,
+        &[1, 1, 1, 1],
+        &[1.0, 0.5, 0.25, 0.125],
+        &[11.3, 47.2, 83.9, 129.4],
+        &[5.1, 22.8, 61.4, 99.7],
+        &[19.6, 38.1, 77.5, 141.2],
+        &perms,
+        0.125,
+        0.5,
+    )
+    .unwrap();
+    let noise_iters = 40_000usize;
+    let t5 = Instant::now();
+    let mut acc = 0.0f64;
+    for i in 0..noise_iters {
+        let v = i as f64 * 0.37;
+        acc += perlin.sample_3d(v, 64.0, -v * 0.5);
+    }
+    black_box(acc);
+    let noise_elapsed = t5.elapsed().as_secs_f64().max(1e-9);
+    let perlin_msamples_per_sec = (noise_iters as f64 / noise_elapsed) / 1_000_000.0;
+
     NativeBenchmarkReport {
         naive_quads,
         greedy_quads,
@@ -171,6 +224,8 @@ pub fn run_self_benchmark() -> NativeBenchmarkReport {
         frustum_fog_mchunks_per_sec,
         dda_mrays_per_sec,
         palette_sections_per_sec,
+        bitstorage_unpack_ksections_per_sec,
+        perlin_msamples_per_sec,
     }
 }
 
@@ -185,5 +240,7 @@ mod tests {
         assert!(rep.quad_reduction_pct > 75.0);
         assert!(rep.frustum_fog_mchunks_per_sec > 0.0);
         assert!(rep.dda_mrays_per_sec > 0.0);
+        assert!(rep.bitstorage_unpack_ksections_per_sec > 0.0);
+        assert!(rep.perlin_msamples_per_sec > 0.0);
     }
 }

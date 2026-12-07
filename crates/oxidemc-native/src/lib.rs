@@ -13,7 +13,8 @@ pub mod ffi;
 pub mod frustum;
 pub mod greedy_mesh;
 pub mod morton;
+pub mod noise;
 pub mod occlusion;
 pub mod palette;
 
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
