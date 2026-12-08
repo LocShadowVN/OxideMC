@@ -5,7 +5,8 @@
 //! bounding box detects completely hidden mobs/chests behind walls in tens of nanoseconds.
 
 use crate::greedy_mesh::{SECTION_DIM, SECTION_VOLUME, voxel_index};
-use std::sync::{OnceLock, RwLock};
+use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::{Mutex, OnceLock};
 
 /// Pack a 16×16×16 voxel array (`0` = transparent, non-zero = opaque) into a 512-byte bitset.
 pub fn pack_opaque_bitset(voxels: &[u16; SECTION_VOLUME]) -> [u64; 64] {
@@ -155,44 +156,54 @@ pub fn is_ray_occluded(bits: &[u64; 64], start: [f32; 3], end: [f32; 3]) -> bool
     false
 }
 
-/// Direct-mapped 16×8×16 chunk-section opacity ring buffer (~1.08 MB, L3-cache resident).
-/// Covers a 256×128×256-block box around the camera with O(1) bitmask indexing and zero HashMap lookups.
+/// Direct-mapped 16×8×16 chunk-section lock-free seqlock opacity ring buffer (~1.08 MB, L3-cache resident).
+/// Covers a 256×128×256-block box around the camera with O(1) bitmask indexing, zero reader locks
+/// (safe for Java 22+ FFM `Linker.Option.critical(false)`), and zero HashMap lookups.
 const WORLD_GRID_SLOTS: usize = 16 * 8 * 16;
 
-#[derive(Clone, Copy)]
-struct SectionSlot {
-    sx: i32,
-    sy: i32,
-    sz: i32,
-    epoch: u32,
+struct AtomicSectionSlot {
+    /// Even = quiescent readable state, odd = background scanner currently updating this slot.
+    seq: AtomicU32,
+    sx: AtomicI32,
+    sy: AtomicI32,
+    sz: AtomicI32,
+    epoch: AtomicU32,
     /// `0` = mixed bitset, `1` = all transparent (air), `2` = all solid opaque
-    uniform_state: u8,
-    bits: [u64; 64],
+    uniform_state: AtomicU8,
+    bits: [AtomicU64; 64],
 }
 
-impl Default for SectionSlot {
+impl Default for AtomicSectionSlot {
     fn default() -> Self {
         Self {
-            sx: 0,
-            sy: 0,
-            sz: 0,
-            epoch: 0,
-            uniform_state: 1,
-            bits: [0u64; 64],
+            seq: AtomicU32::new(0),
+            sx: AtomicI32::new(0),
+            sy: AtomicI32::new(0),
+            sz: AtomicI32::new(0),
+            epoch: AtomicU32::new(0),
+            uniform_state: AtomicU8::new(1),
+            bits: std::array::from_fn(|_| AtomicU64::new(0)),
         }
     }
 }
 
 pub struct WorldOcclusionGrid {
-    epoch: u32,
-    slots: Box<[SectionSlot]>,
+    epoch: AtomicU32,
+    /// Serializes background scanner mutations ONLY; render-thread DDA readers never acquire any lock.
+    write_lock: Mutex<()>,
+    slots: Box<[AtomicSectionSlot]>,
 }
 
 impl Default for WorldOcclusionGrid {
     fn default() -> Self {
+        let mut v = Vec::with_capacity(WORLD_GRID_SLOTS);
+        for _ in 0..WORLD_GRID_SLOTS {
+            v.push(AtomicSectionSlot::default());
+        }
         Self {
-            epoch: 1,
-            slots: vec![SectionSlot::default(); WORLD_GRID_SLOTS].into_boxed_slice(),
+            epoch: AtomicU32::new(1),
+            write_lock: Mutex::new(()),
+            slots: v.into_boxed_slice(),
         }
     }
 }
@@ -204,18 +215,21 @@ impl WorldOcclusionGrid {
     }
 
     /// O(1) clear when switching worlds/dimensions (no memset needed).
-    pub fn clear(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        if self.epoch == 0 {
-            self.epoch = 1;
-            for s in self.slots.iter_mut() {
-                s.epoch = 0;
+    pub fn clear(&self) {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let next = self.epoch.load(Ordering::Relaxed).wrapping_add(1);
+        if next == 0 {
+            for s in self.slots.iter() {
+                s.epoch.store(0, Ordering::Relaxed);
             }
+            self.epoch.store(1, Ordering::Release);
+        } else {
+            self.epoch.store(next, Ordering::Release);
         }
     }
 
     /// Upload a 512-byte (`64 * u64`) full-cube opacity bitset for section `(sx, sy, sz)`.
-    pub fn set_section(&mut self, sx: i32, sy: i32, sz: i32, bits: &[u64; 64]) {
+    pub fn set_section(&self, sx: i32, sy: i32, sz: i32, bits: &[u64; 64]) {
         let mut all_zero = true;
         let mut all_ones = true;
         for &w in bits {
@@ -226,35 +240,56 @@ impl WorldOcclusionGrid {
                 all_ones = false;
             }
         }
-        let idx = Self::slot_index(sx, sy, sz);
-        let slot = &mut self.slots[idx];
-        slot.sx = sx;
-        slot.sy = sy;
-        slot.sz = sz;
-        slot.epoch = self.epoch;
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let cur_epoch = self.epoch.load(Ordering::Relaxed);
+        let slot = &self.slots[Self::slot_index(sx, sy, sz)];
+
+        // Seqlock begin write (odd sequence)
+        let seq = slot.seq.load(Ordering::Relaxed).wrapping_add(1) | 1;
+        slot.seq.store(seq, Ordering::Release);
+        fence(Ordering::Release);
+
+        slot.sx.store(sx, Ordering::Relaxed);
+        slot.sy.store(sy, Ordering::Relaxed);
+        slot.sz.store(sz, Ordering::Relaxed);
+        slot.epoch.store(cur_epoch, Ordering::Relaxed);
         if all_zero {
-            slot.uniform_state = 1;
+            slot.uniform_state.store(1, Ordering::Relaxed);
         } else if all_ones {
-            slot.uniform_state = 2;
+            slot.uniform_state.store(2, Ordering::Relaxed);
         } else {
-            slot.uniform_state = 0;
-            slot.bits = *bits;
+            for (dst, &src) in slot.bits.iter().zip(bits.iter()) {
+                dst.store(src, Ordering::Relaxed);
+            }
+            slot.uniform_state.store(0, Ordering::Relaxed);
         }
+
+        // Seqlock finish write (even sequence)
+        slot.seq.store(seq.wrapping_add(1), Ordering::Release);
     }
 
     /// Fast uniform section update (`all_opaque = false` for air-only sections, `true` for solid sections).
-    pub fn set_section_uniform(&mut self, sx: i32, sy: i32, sz: i32, all_opaque: bool) {
-        let idx = Self::slot_index(sx, sy, sz);
-        let slot = &mut self.slots[idx];
-        slot.sx = sx;
-        slot.sy = sy;
-        slot.sz = sz;
-        slot.epoch = self.epoch;
-        slot.uniform_state = if all_opaque { 2 } else { 1 };
+    pub fn set_section_uniform(&self, sx: i32, sy: i32, sz: i32, all_opaque: bool) {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let cur_epoch = self.epoch.load(Ordering::Relaxed);
+        let slot = &self.slots[Self::slot_index(sx, sy, sz)];
+
+        let seq = slot.seq.load(Ordering::Relaxed).wrapping_add(1) | 1;
+        slot.seq.store(seq, Ordering::Release);
+        fence(Ordering::Release);
+
+        slot.sx.store(sx, Ordering::Relaxed);
+        slot.sy.store(sy, Ordering::Relaxed);
+        slot.sz.store(sz, Ordering::Relaxed);
+        slot.epoch.store(cur_epoch, Ordering::Relaxed);
+        slot.uniform_state
+            .store(if all_opaque { 2 } else { 1 }, Ordering::Relaxed);
+
+        slot.seq.store(seq.wrapping_add(1), Ordering::Release);
     }
 
-    /// Multi-section 3D Amanatides–Woo DDA ray occlusion test in world coordinates.
-    /// Conservative: any uncached chunk section is treated as transparent (zero false culling).
+    /// Lock-free multi-section 3D Amanatides–Woo DDA ray occlusion test in world coordinates.
+    /// Conservative: any uncached or mid-write chunk section is treated as transparent (zero false culling).
     pub fn is_ray_occluded(&self, start: [f32; 3], end: [f32; 3]) -> bool {
         let dx = end[0] - start[0];
         let dy = end[1] - start[1];
@@ -336,11 +371,15 @@ impl WorldOcclusionGrid {
             f32::INFINITY
         };
 
-        // Cache active section pointer across consecutive steps inside the same 16³ section
+        let cur_epoch = self.epoch.load(Ordering::Acquire);
+
+        // Cache active section pointer + seqlock snapshot across consecutive steps inside the same 16³ section
         let mut cur_sx = i32::MIN;
         let mut cur_sy = i32::MIN;
         let mut cur_sz = i32::MIN;
-        let mut cur_slot: Option<&SectionSlot> = None;
+        // `cur_mixed = Some((slot, seq1))` ONLY when inside a mixed bitset section;
+        // `None` skips all memory loads for uniform-air/uncached sections!
+        let mut cur_mixed: Option<(&AtomicSectionSlot, u32)> = None;
 
         for _ in 0..256 {
             if t_max_x < t_max_y {
@@ -382,28 +421,34 @@ impl WorldOcclusionGrid {
                 cur_sx = sx;
                 cur_sy = sy;
                 cur_sz = sz;
+                cur_mixed = None;
                 let candidate = &self.slots[Self::slot_index(sx, sy, sz)];
-                cur_slot = if candidate.epoch == self.epoch
-                    && candidate.sx == sx
-                    && candidate.sy == sy
-                    && candidate.sz == sz
+                let seq1 = candidate.seq.load(Ordering::Acquire);
+                if (seq1 & 1) == 0
+                    && candidate.epoch.load(Ordering::Relaxed) == cur_epoch
+                    && candidate.sx.load(Ordering::Relaxed) == sx
+                    && candidate.sy.load(Ordering::Relaxed) == sy
+                    && candidate.sz.load(Ordering::Relaxed) == sz
                 {
-                    Some(candidate)
-                } else {
-                    None
-                };
+                    let state = candidate.uniform_state.load(Ordering::Relaxed);
+                    fence(Ordering::Acquire);
+                    if candidate.seq.load(Ordering::Relaxed) == seq1 {
+                        match state {
+                            2 => return true,
+                            0 => cur_mixed = Some((candidate, seq1)),
+                            _ => {}
+                        }
+                    }
+                }
             }
 
-            if let Some(slot) = cur_slot {
-                match slot.uniform_state {
-                    1 => {}
-                    2 => return true,
-                    _ => {
-                        let idx =
-                            voxel_index((x & 15) as usize, (y & 15) as usize, (z & 15) as usize);
-                        if ((slot.bits[idx >> 6] >> (idx & 63)) & 1) != 0 {
-                            return true;
-                        }
+            if let Some((slot, seq1)) = cur_mixed {
+                let idx = voxel_index((x & 15) as usize, (y & 15) as usize, (z & 15) as usize);
+                let word = slot.bits[idx >> 6].load(Ordering::Relaxed);
+                if ((word >> (idx & 63)) & 1) != 0 {
+                    fence(Ordering::Acquire);
+                    if slot.seq.load(Ordering::Relaxed) == seq1 {
+                        return true;
                     }
                 }
             }
@@ -415,7 +460,6 @@ impl WorldOcclusionGrid {
     /// Checks center first (fast-exit for visible entities in 1 ray), then all 8 corners.
     /// Returns `true` ONLY when center AND every corner is blocked.
     pub fn is_aabb_occluded(&self, cam: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
-        // Never cull if camera is inside or immediately touching the AABB
         if cam[0] >= min[0] - 0.5
             && cam[0] <= max[0] + 0.5
             && cam[1] >= min[1] - 0.5
@@ -450,10 +494,10 @@ impl WorldOcclusionGrid {
     }
 }
 
-/// Global process-wide world occlusion grid shared between the background section scanner and render thread.
-pub fn global_world_grid() -> &'static RwLock<WorldOcclusionGrid> {
-    static GRID: OnceLock<RwLock<WorldOcclusionGrid>> = OnceLock::new();
-    GRID.get_or_init(|| RwLock::new(WorldOcclusionGrid::default()))
+/// Global process-wide lock-free world occlusion grid shared between the background scanner and render thread.
+pub fn global_world_grid() -> &'static WorldOcclusionGrid {
+    static GRID: OnceLock<WorldOcclusionGrid> = OnceLock::new();
+    GRID.get_or_init(WorldOcclusionGrid::default)
 }
 
 #[cfg(test)]
@@ -482,7 +526,7 @@ mod tests {
 
     #[test]
     fn world_grid_handles_negative_coords_and_aabb_corners() {
-        let mut grid = WorldOcclusionGrid::default();
+        let grid = WorldOcclusionGrid::default();
         // Solid wall section at chunk (-1, 0, 0) covering world x in [-16, -1], y in [0, 15], z in [0, 15]
         grid.set_section_uniform(-1, 0, 0, true);
         // Open air sections on both sides

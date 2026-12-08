@@ -6,9 +6,10 @@
 //! - Amanatides–Woo 3D Voxel DDA ray occlusion speed
 //! - Bit-packed palette compression bandwidth
 
+use crate::biome::voronoi_biome_corner;
 use crate::frustum::Frustum;
 use crate::greedy_mesh::{SECTION_VOLUME, greedy_mesh_section, voxel_index};
-use crate::noise::CompiledPerlinNoise;
+use crate::noise::{CompiledBlendedNoise, CompiledPerlinNoise};
 use crate::occlusion::{is_ray_occluded, pack_opaque_bitset};
 use crate::palette::{
     pack_bitstorage_u32, pack_palette_indices, packed_word_count, unpack_bitstorage_u32,
@@ -28,12 +29,14 @@ pub struct NativeBenchmarkReport {
     pub palette_sections_per_sec: f64,
     pub bitstorage_unpack_ksections_per_sec: f64,
     pub perlin_msamples_per_sec: f64,
+    pub blended_noise_ksamples_per_sec: f64,
+    pub voronoi_biome_msamples_per_sec: f64,
 }
 
 impl NativeBenchmarkReport {
     pub fn summary_line(&self) -> String {
         format!(
-            "Greedy Mesh: {}→{} quads (-{:.1}%, {:.1} µs) • Frustum+Fog: {:.1}M/s • 3D DDA: {:.1}M rays/s • BitStorage Unpack: {:.0}k chunks/s • Perlin 4-oct: {:.1}M/s",
+            "Greedy Mesh: {}→{} quads (-{:.1}%, {:.1} µs) • Frustum+Fog: {:.1}M/s • 3D DDA: {:.1}M rays/s • BitStorage: {:.0}k/s • Perlin: {:.1}M/s • Blended40: {:.0}k/s • Voronoi: {:.1}M/s",
             self.naive_quads,
             self.greedy_quads,
             self.quad_reduction_pct,
@@ -41,7 +44,9 @@ impl NativeBenchmarkReport {
             self.frustum_fog_mchunks_per_sec,
             self.dda_mrays_per_sec,
             self.bitstorage_unpack_ksections_per_sec,
-            self.perlin_msamples_per_sec
+            self.perlin_msamples_per_sec,
+            self.blended_noise_ksamples_per_sec,
+            self.voronoi_biome_msamples_per_sec
         )
     }
 }
@@ -216,6 +221,42 @@ pub fn run_self_benchmark() -> NativeBenchmarkReport {
     let noise_elapsed = t5.elapsed().as_secs_f64().max(1e-9);
     let perlin_msamples_per_sec = (noise_iters as f64 / noise_elapsed) / 1_000_000.0;
 
+    // 7. ABI v5 Fused 40-Octave BlendedNoise benchmark
+    let bmask = [1u8; 40];
+    let bxos = [12.5; 40];
+    let byos = [24.5; 40];
+    let bzos = [36.5; 40];
+    let mut bperms = vec![0u8; 40 * 256];
+    for (i, slot) in bperms.iter_mut().enumerate() {
+        *slot = ((i * 37 + 19) & 255) as u8;
+    }
+    let blended = CompiledBlendedNoise::from_flattened(
+        &bmask, &bxos, &byos, &bzos, &bperms, 684.412, 684.412, 80.0, 160.0, 8.0,
+    )
+    .unwrap();
+    let blended_iters = 5_000usize;
+    let t6 = Instant::now();
+    let mut b_acc = 0.0f64;
+    for i in 0..blended_iters {
+        let p = i as i32;
+        b_acc += blended.sample(p * 4, 64 + (p & 31), -p * 4);
+    }
+    black_box(b_acc);
+    let blended_elapsed = t6.elapsed().as_secs_f64().max(1e-9);
+    let blended_noise_ksamples_per_sec = (blended_iters as f64 / blended_elapsed) / 1_000.0;
+
+    // 8. ABI v5 Voronoi Biome Zoom benchmark
+    let voronoi_iters = 80_000usize;
+    let t7 = Instant::now();
+    let mut v_acc = 0u64;
+    for i in 0..voronoi_iters {
+        let p = i as i32;
+        v_acc += voronoi_biome_corner(0x5A17_BEEF_CAFE_1234, p, 64, -p) as u64;
+    }
+    black_box(v_acc);
+    let voronoi_elapsed = t7.elapsed().as_secs_f64().max(1e-9);
+    let voronoi_biome_msamples_per_sec = (voronoi_iters as f64 / voronoi_elapsed) / 1_000_000.0;
+
     NativeBenchmarkReport {
         naive_quads,
         greedy_quads,
@@ -226,6 +267,8 @@ pub fn run_self_benchmark() -> NativeBenchmarkReport {
         palette_sections_per_sec,
         bitstorage_unpack_ksections_per_sec,
         perlin_msamples_per_sec,
+        blended_noise_ksamples_per_sec,
+        voronoi_biome_msamples_per_sec,
     }
 }
 
@@ -242,5 +285,7 @@ mod tests {
         assert!(rep.dda_mrays_per_sec > 0.0);
         assert!(rep.bitstorage_unpack_ksections_per_sec > 0.0);
         assert!(rep.perlin_msamples_per_sec > 0.0);
+        assert!(rep.blended_noise_ksamples_per_sec > 0.0);
+        assert!(rep.voronoi_biome_msamples_per_sec > 0.0);
     }
 }

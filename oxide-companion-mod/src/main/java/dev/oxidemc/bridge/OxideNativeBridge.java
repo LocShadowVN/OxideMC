@@ -5,13 +5,14 @@ import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 
 /**
- * Java 25 Project Panama FFM bridge for `liboxidemc_native` (ABI v3).
+ * Java 22+ Project Panama FFM bridge for `liboxidemc_native` (ABI v5).
  *
  * Uses `Linker.Option.critical(true)` for zero-copy heap-array SIMD kernels (SimpleBitStorage unpack/pack,
- * ImprovedNoise) and `Linker.Option.critical(false)` for lock-free zero-allocation leaf math (PerlinNoise).
+ * ImprovedNoise) and `Linker.Option.critical(false)` for lock-free zero-allocation leaf math
+ * (PerlinNoise, NormalNoise, BlendedNoise, PerlinSimplexNoise, Voronoi Biome, lock-free 3D DDA occlusion).
  */
 public final class OxideNativeBridge {
-    public static final int EXPECTED_ABI_VERSION = 4;
+    public static final int EXPECTED_ABI_VERSION = 5;
     public static final int SECTION_VOLUME = 4096;
     public static final int QUAD_BYTE_SIZE = 8;
 
@@ -44,6 +45,14 @@ public final class OxideNativeBridge {
     private final MethodHandle perlinSampleEx;
     private final MethodHandle normalNoiseSample;
     private final MethodHandle perlinFree;
+    // ABI v5 expanded world-gen & Voronoi biome kernels
+    private final MethodHandle blendedNoiseCreate;
+    private final MethodHandle blendedNoiseSample;
+    private final MethodHandle blendedNoiseFree;
+    private final MethodHandle perlinSimplexCreate;
+    private final MethodHandle perlinSimplexSample;
+    private final MethodHandle perlinSimplexFree;
+    private final MethodHandle biomeVoronoiCorner;
 
     public OxideNativeBridge(Path libraryPath) {
         this.lookup = SymbolLookup.libraryLookup(libraryPath, Arena.global());
@@ -153,7 +162,7 @@ public final class OxideNativeBridge {
             CRITICAL_HEAP
         );
 
-        // ABI v3 World 3D DDA Occlusion Grid (RwLock-backed -> safepoint-safe standard downcalls)
+        // ABI v5 Lock-Free Seqlock World 3D DDA Occlusion Grid (readers are 100% lock-free -> CRITICAL_NO_HEAP!)
         this.worldClear = LINKER.downcallHandle(
             lookup.find("oxidemc_world_clear").orElseThrow(),
             FunctionDescriptor.ofVoid()
@@ -179,7 +188,8 @@ public final class OxideNativeBridge {
                 ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT,
                 ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT,
                 ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT
-            )
+            ),
+            CRITICAL_NO_HEAP
         );
         this.worldIsPointOccluded = LINKER.downcallHandle(
             lookup.find("oxidemc_world_is_point_occluded").orElseThrow(),
@@ -187,7 +197,8 @@ public final class OxideNativeBridge {
                 ValueLayout.JAVA_BYTE,
                 ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT,
                 ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT
-            )
+            ),
+            CRITICAL_NO_HEAP
         );
         this.worldCullAabbsBatch = LINKER.downcallHandle(
             lookup.find("oxidemc_world_cull_aabbs_batch").orElseThrow(),
@@ -262,6 +273,78 @@ public final class OxideNativeBridge {
         this.perlinFree = LINKER.downcallHandle(
             lookup.find("oxidemc_perlin_free").orElseThrow(),
             FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG)
+        );
+
+        // ABI v5 BlendedNoise (40-oct), PerlinSimplexNoise (2D), and Voronoi Biome kernels
+        this.blendedNoiseCreate = LINKER.downcallHandle(
+            lookup.find("oxidemc_blended_noise_create").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE
+            )
+        );
+        this.blendedNoiseSample = LINKER.downcallHandle(
+            lookup.find("oxidemc_blended_noise_sample").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT
+            ),
+            CRITICAL_NO_HEAP
+        );
+        this.blendedNoiseFree = LINKER.downcallHandle(
+            lookup.find("oxidemc_blended_noise_free").orElseThrow(),
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG)
+        );
+        this.perlinSimplexCreate = LINKER.downcallHandle(
+            lookup.find("oxidemc_perlin_simplex_create").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE
+            )
+        );
+        this.perlinSimplexSample = LINKER.downcallHandle(
+            lookup.find("oxidemc_perlin_simplex_sample").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_BYTE
+            ),
+            CRITICAL_NO_HEAP
+        );
+        this.perlinSimplexFree = LINKER.downcallHandle(
+            lookup.find("oxidemc_perlin_simplex_free").orElseThrow(),
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG)
+        );
+        this.biomeVoronoiCorner = LINKER.downcallHandle(
+            lookup.find("oxidemc_biome_voronoi_corner").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT
+            ),
+            CRITICAL_NO_HEAP
         );
     }
 
@@ -462,5 +545,57 @@ public final class OxideNativeBridge {
 
     public void perlinFree(long handle) throws Throwable {
         perlinFree.invokeExact(handle);
+    }
+
+    public long blendedNoiseCreate(
+        MemorySegment presentMask,
+        MemorySegment xos,
+        MemorySegment yos,
+        MemorySegment zos,
+        MemorySegment perms,
+        double xzMultiplier,
+        double yMultiplier,
+        double xzFactor,
+        double yFactor,
+        double smearScaleMultiplier
+    ) throws Throwable {
+        return (long) blendedNoiseCreate.invokeExact(
+            presentMask, xos, yos, zos, perms,
+            xzMultiplier, yMultiplier, xzFactor, yFactor, smearScaleMultiplier
+        );
+    }
+
+    public double blendedNoiseSample(long handle, int bx, int by, int bz) throws Throwable {
+        return (double) blendedNoiseSample.invokeExact(handle, bx, by, bz);
+    }
+
+    public void blendedNoiseFree(long handle) throws Throwable {
+        blendedNoiseFree.invokeExact(handle);
+    }
+
+    public long perlinSimplexCreate(
+        long count,
+        MemorySegment presentMask,
+        MemorySegment xos,
+        MemorySegment yos,
+        MemorySegment perms,
+        double highestFreqInput,
+        double highestFreqValue
+    ) throws Throwable {
+        return (long) perlinSimplexCreate.invokeExact(
+            count, presentMask, xos, yos, perms, highestFreqInput, highestFreqValue
+        );
+    }
+
+    public double perlinSimplexSample(long handle, double x, double z, boolean useOffsets) throws Throwable {
+        return (double) perlinSimplexSample.invokeExact(handle, x, z, (byte) (useOffsets ? 1 : 0));
+    }
+
+    public void perlinSimplexFree(long handle) throws Throwable {
+        perlinSimplexFree.invokeExact(handle);
+    }
+
+    public int biomeVoronoiCorner(long biomeZoomSeed, int x, int y, int z) throws Throwable {
+        return (int) biomeVoronoiCorner.invokeExact(biomeZoomSeed, x, y, z);
     }
 }

@@ -1,25 +1,26 @@
 use crate::app::{Message, OxideApp};
 use crate::theme::{
-    Palette, card_style, danger_button, input_style, primary_button, secondary_button, subtle_box,
+    Palette, card_style, danger_button, ghost_danger_button, input_style, primary_button,
+    secondary_button, subtle_box,
 };
-use crate::views::pill;
+use crate::views::{neutral_tag, pill};
 use iced::widget::{button, column, container, image, row, scrollable, text, text_input};
-use iced::{Alignment, Color, Element, Font, Length};
+use iced::{Alignment, Element, Font, Length};
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let i18n = app.i18n();
     let header = column![
-        text(i18n.t("Minecraft Accounts", "Quản lý Tài khoản Minecraft"))
-            .size(24)
+        text(i18n.t("Accounts", "Tài khoản Minecraft"))
+            .size(22)
             .color(p.text),
         text(i18n.t(
             "Manage Offline/Local player profiles (standard Mojang UUIDv3) for instant play.",
             "Quản lý tài khoản Offline/Local (tự sinh UUIDv3 chuẩn Mojang) để chơi ngay."
         ))
-        .size(13)
+        .size(12)
         .color(p.text_muted),
     ]
-    .spacing(4);
+    .spacing(3);
 
     // Offline quick add card (Primary)
     let offline_card = container(
@@ -175,22 +176,15 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 app.accounts.active_account().map(|a| a.id.as_str()) == Some(acc.id.as_str());
 
             let type_badge = if acc.is_microsoft() {
-                pill(
-                    "Microsoft",
-                    Color::from_rgba(p.info.r, p.info.g, p.info.b, 0.2),
-                    p.info,
-                )
+                neutral_tag("Microsoft", p)
             } else {
-                pill(
-                    "Offline",
-                    Color::from_rgba(p.warn.r, p.warn.g, p.warn.b, 0.2),
-                    p.warn,
-                )
+                neutral_tag("Local", p)
             };
 
             let mut actions = row![].spacing(8).align_y(Alignment::Center);
             if is_active {
-                actions = actions.push(pill(i18n.t("ACTIVE", "ĐANG DÙNG"), p.accent, p.on_accent));
+                actions =
+                    actions.push(pill(i18n.t("ACTIVE", "ĐANG DÙNG"), p.accent_soft, p.accent));
             } else {
                 actions = actions.push(
                     button(text(i18n.t("Select", "Chọn")).size(12))
@@ -210,7 +204,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             actions = actions.push(
                 button(text(i18n.t("Remove", "Xóa")).size(12))
                     .padding([6, 12])
-                    .style(danger_button(p))
+                    .style(ghost_danger_button(p))
                     .on_press(Message::RemoveAccount(acc.id.clone())),
             );
 

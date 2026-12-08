@@ -3,9 +3,20 @@ use crate::{APP_VERSION, CoreError, CoreResult};
 use reqwest::Client;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use tokio::sync::mpsc;
 
 pub const GITHUB_REPO: &str = "LocShadowVN/OxideMC";
+
+/// Outcome returned after installing an application update package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateInstallOutcome {
+    /// Installer finished (or handed off to silent OS updater) and a relaunch has been triggered;
+    /// the current launcher process should exit cleanly right away.
+    Restarting(String),
+    /// Manual follow-up is required (e.g. `pkexec` is unavailable on Linux).
+    ManualActionRequired(String),
+}
 
 #[derive(Debug, Clone)]
 pub struct UpdateInfo {
@@ -246,7 +257,189 @@ pub async fn download_update_installer(
     Ok(dest)
 }
 
-/// Launch the downloaded OS installer cleanly so the update installs directly onto the system.
+/// Strip Linux `/proc/self/exe` `" (deleted)"` suffix added when a package upgrade replaces the running binary.
+pub fn strip_deleted_exe_suffix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(clean) = raw.strip_suffix(" (deleted)") {
+        PathBuf::from(clean)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// Resolve the newly installed OxideMC executable path to launch after a successful self-update.
+pub fn resolve_relaunch_executable(installer_name: &str) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    #[cfg(target_os = "linux")]
+    {
+        if installer_name.ends_with(".deb") {
+            candidates.push(PathBuf::from("/usr/bin/oxidemc"));
+        } else if installer_name.ends_with(".sh") {
+            if let Ok(prefix) = std::env::var("OXIDEMC_PREFIX") {
+                candidates.push(PathBuf::from(prefix).join("bin/oxidemc"));
+            }
+            if let Some(home) = dirs::home_dir() {
+                candidates.push(home.join(".local/bin/oxidemc"));
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = installer_name;
+        candidates.push(PathBuf::from(
+            "/Applications/OxideMC.app/Contents/MacOS/oxidemc",
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = installer_name;
+    }
+
+    if let Ok(cur) = std::env::current_exe() {
+        candidates.push(strip_deleted_exe_suffix(&cur));
+    }
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Spawn the newly updated OxideMC executable detached from parent stdio so it survives the current process exiting.
+pub fn spawn_relaunch_detached(exe: &Path) -> CoreResult<()> {
+    std::process::Command::new(exe)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
+}
+
+/// Run the verified OS installer and automatically relaunch OxideMC once installation completes.
+pub async fn install_update_and_restart(
+    installer_path: &Path,
+    progress_tx: Option<mpsc::UnboundedSender<DownloadProgress>>,
+) -> CoreResult<UpdateInstallOutcome> {
+    let fname = installer_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+
+    if let Some(tx) = &progress_tx {
+        let _ = tx.send(DownloadProgress {
+            completed_files: 1,
+            total_files: 2,
+            downloaded_bytes: 0,
+            current_label: format!("Installing {fname}..."),
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if fname.ends_with(".deb") {
+            if Path::new("/usr/bin/pkexec").exists() {
+                let status = tokio::process::Command::new("pkexec")
+                    .args(["apt-get", "install", "-y"])
+                    .arg(installer_path)
+                    .status()
+                    .await?;
+                if !status.success() {
+                    return Err(CoreError::InvalidState(format!(
+                        "System installer canceled or failed (exit {:?}).",
+                        status.code()
+                    )));
+                }
+                if let Some(exe) = resolve_relaunch_executable(fname) {
+                    spawn_relaunch_detached(&exe)?;
+                    return Ok(UpdateInstallOutcome::Restarting(format!(
+                        "Updated via {fname} — restarting OxideMC..."
+                    )));
+                }
+                return Ok(UpdateInstallOutcome::ManualActionRequired(format!(
+                    "Installed {fname}. Please reopen OxideMC."
+                )));
+            }
+            return Ok(UpdateInstallOutcome::ManualActionRequired(format!(
+                "Downloaded {fname}. Run: sudo apt install {}",
+                installer_path.display()
+            )));
+        }
+        if fname.ends_with(".sh") {
+            let status = tokio::process::Command::new("sh")
+                .arg(installer_path)
+                .status()
+                .await?;
+            if !status.success() {
+                return Err(CoreError::InvalidState(format!(
+                    "Installer script failed (exit {:?}).",
+                    status.code()
+                )));
+            }
+            if let Some(exe) = resolve_relaunch_executable(fname) {
+                spawn_relaunch_detached(&exe)?;
+                return Ok(UpdateInstallOutcome::Restarting(format!(
+                    "Updated via {fname} — restarting OxideMC..."
+                )));
+            }
+            return Ok(UpdateInstallOutcome::ManualActionRequired(format!(
+                "Installed {fname}. Please reopen OxideMC."
+            )));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if fname.ends_with(".exe") {
+            // Inno Setup package has CloseApplications=yes and auto-launches oxidemc.exe post-install.
+            // Exiting this process immediately releases binary/DLL locks so the silent install replaces them cleanly.
+            std::process::Command::new(installer_path)
+                .args(["/SILENT", "/CLOSEAPPLICATIONS"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            return Ok(UpdateInstallOutcome::Restarting(format!(
+                "Installing {fname} — OxideMC will restart automatically..."
+            )));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if fname.ends_with(".pkg") {
+            let status = tokio::process::Command::new("open")
+                .arg("-W")
+                .arg(installer_path)
+                .status()
+                .await?;
+            if status.success() && Path::new("/Applications/OxideMC.app").exists() {
+                let _ = std::process::Command::new("open")
+                    .args(["-n", "/Applications/OxideMC.app"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+                return Ok(UpdateInstallOutcome::Restarting(format!(
+                    "Updated via {fname} — restarting OxideMC..."
+                )));
+            }
+        } else if fname.ends_with(".dmg") {
+            std::process::Command::new("open")
+                .arg(installer_path)
+                .spawn()?;
+            return Ok(UpdateInstallOutcome::ManualActionRequired(format!(
+                "Opened macOS disk image ({fname})."
+            )));
+        }
+    }
+
+    Ok(UpdateInstallOutcome::ManualActionRequired(format!(
+        "Downloaded installer to: {}",
+        installer_path.display()
+    )))
+}
+
+/// Launch the downloaded OS installer cleanly (legacy non-waiting helper).
 pub fn launch_update_installer(installer_path: &Path) -> CoreResult<String> {
     let fname = installer_path
         .file_name()
@@ -364,5 +557,19 @@ mod tests {
         ];
         let picked = select_platform_asset(&assets).unwrap();
         assert!(!picked.0.is_empty());
+    }
+
+    #[test]
+    fn strips_linux_deleted_exe_suffix() {
+        let p = Path::new("/usr/bin/oxidemc (deleted)");
+        assert_eq!(
+            strip_deleted_exe_suffix(p),
+            PathBuf::from("/usr/bin/oxidemc")
+        );
+        let p2 = Path::new("/usr/bin/oxidemc");
+        assert_eq!(
+            strip_deleted_exe_suffix(p2),
+            PathBuf::from("/usr/bin/oxidemc")
+        );
     }
 }

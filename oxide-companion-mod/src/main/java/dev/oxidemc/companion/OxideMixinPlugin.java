@@ -50,6 +50,9 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
             case "RustPerlinNoiseMixin" -> checkPerlinNoise(targetClassName, false);
             case "RustPerlinNoiseExMixin" -> checkPerlinNoise(targetClassName, true);
             case "RustNormalNoiseMixin" -> checkNormalNoise(targetClassName);
+            case "RustBlendedNoiseMixin" -> checkBlendedNoise(targetClassName);
+            case "RustPerlinSimplexNoiseMixin" -> checkPerlinSimplex(targetClassName);
+            case "RustBiomeVoronoiMixin" -> checkBiomeVoronoi(targetClassName);
             case "RustEntityOcclusionMixin" -> checkEntityOcclusion(targetClassName);
             case "RustBlockEntityOcclusionMixin" -> checkBlockEntityOcclusion(targetClassName, false);
             case "RustBlockEntityOcclusionV2Mixin" -> checkBlockEntityOcclusion(targetClassName, true);
@@ -126,6 +129,64 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
             && hasFieldName(cn, "first")
             && hasFieldName(cn, "second")
             && hasField(cn, "valueFactor", "D");
+    }
+
+    private boolean checkBlendedNoise(String target) {
+        if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
+            return false;
+        }
+        if (!hasNativeLibConfigured()) {
+            return false;
+        }
+        ClassNode cn = loadNode(target);
+        return cn != null
+            && hasMethod(
+                cn,
+                "compute",
+                "(Lnet/minecraft/world/level/levelgen/DensityFunction$FunctionContext;)D"
+            )
+            && hasFieldName(cn, "mainNoise")
+            && hasFieldName(cn, "minLimitNoise")
+            && hasFieldName(cn, "maxLimitNoise")
+            && hasField(cn, "xzMultiplier", "D")
+            && hasField(cn, "yMultiplier", "D")
+            && hasField(cn, "xzFactor", "D")
+            && hasField(cn, "yFactor", "D")
+            && hasField(cn, "smearScaleMultiplier", "D");
+    }
+
+    private boolean checkPerlinSimplex(String target) {
+        if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
+            return false;
+        }
+        if (!hasNativeLibConfigured()) {
+            return false;
+        }
+        ClassNode cn = loadNode(target);
+        return cn != null
+            && hasMethod(cn, "getValue", "(DDZ)D")
+            && hasFieldName(cn, "noiseLevels")
+            && hasField(cn, "highestFreqInputFactor", "D")
+            && hasField(cn, "highestFreqValueFactor", "D");
+    }
+
+    private boolean checkBiomeVoronoi(String target) {
+        String mode = System.getProperty("oxidemc.mixin.biome", "true");
+        if ("false".equalsIgnoreCase(mode) || !hasNativeLibConfigured()) {
+            return false;
+        }
+        if (!"force".equalsIgnoreCase(mode) && isModLoaded("lithium")) {
+            return false;
+        }
+        ClassNode cn = loadNode(target);
+        return cn != null
+            && hasMethod(
+                cn,
+                "getBiome",
+                "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;"
+            )
+            && hasFieldName(cn, "noiseBiomeSource")
+            && hasField(cn, "biomeZoomSeed", "J");
     }
 
     private boolean checkDebugHud(String target) {

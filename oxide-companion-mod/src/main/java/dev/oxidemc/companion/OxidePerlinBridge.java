@@ -32,6 +32,25 @@ public final class OxidePerlinBridge {
     private static Field fNormalSecond;
     private static Field fNormalValueFactor;
 
+    private static volatile boolean blendedFieldsResolved;
+    private static Field fBlendMain;
+    private static Field fBlendMinLimit;
+    private static Field fBlendMaxLimit;
+    private static Field fBlendXzMult;
+    private static Field fBlendYMult;
+    private static Field fBlendXzFactor;
+    private static Field fBlendYFactor;
+    private static Field fBlendSmear;
+    private static Method mPerlinGetOctave;
+
+    private static volatile boolean simplexFieldsResolved;
+    private static Field fSimplexLevels;
+    private static Field fSimplexHighFreqIn;
+    private static Field fSimplexHighFreqVal;
+    private static Field fSimplexPerm;
+    private static Field fSimplexXo;
+    private static Field fSimplexYo;
+
     public record NormalNoiseData(long firstHandle, long secondHandle, double valueFactor) {}
 
     private OxidePerlinBridge() {}
@@ -199,6 +218,224 @@ public final class OxidePerlinBridge {
             return new NormalNoiseData(h1, h2, valueFactor);
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    private static synchronized void ensureBlendedFields(Object blended) throws Throwable {
+        if (blendedFieldsResolved) {
+            return;
+        }
+        Class<?> cls = blended.getClass();
+        fBlendMain = cls.getDeclaredField("mainNoise");
+        fBlendMain.setAccessible(true);
+        fBlendMinLimit = cls.getDeclaredField("minLimitNoise");
+        fBlendMinLimit.setAccessible(true);
+        fBlendMaxLimit = cls.getDeclaredField("maxLimitNoise");
+        fBlendMaxLimit.setAccessible(true);
+        fBlendXzMult = cls.getDeclaredField("xzMultiplier");
+        fBlendXzMult.setAccessible(true);
+        fBlendYMult = cls.getDeclaredField("yMultiplier");
+        fBlendYMult.setAccessible(true);
+        fBlendXzFactor = cls.getDeclaredField("xzFactor");
+        fBlendXzFactor.setAccessible(true);
+        fBlendYFactor = cls.getDeclaredField("yFactor");
+        fBlendYFactor.setAccessible(true);
+        fBlendSmear = cls.getDeclaredField("smearScaleMultiplier");
+        fBlendSmear.setAccessible(true);
+
+        Object mainObj = fBlendMain.get(blended);
+        mPerlinGetOctave = mainObj.getClass().getMethod("getOctaveNoise", int.class);
+        ensureFields(mainObj);
+        blendedFieldsResolved = true;
+    }
+
+    /**
+     * Compile a Minecraft `BlendedNoise` (8 main + 16 minLimit + 16 maxLimit = 40 octaves)
+     * into one L1-cache-resident Rust handle (`0L` on fallback).
+     */
+    public static long compileBlendedNoise(Object blendedNoise) {
+        OxideNativeBridge bridge = OxideCompanionMod.bridgeOrInit();
+        if (bridge == null || blendedNoise == null) {
+            return 0L;
+        }
+        try {
+            ensureBlendedFields(blendedNoise);
+            Object mainObj = fBlendMain.get(blendedNoise);
+            Object minObj = fBlendMinLimit.get(blendedNoise);
+            Object maxObj = fBlendMaxLimit.get(blendedNoise);
+            if (mainObj == null || minObj == null || maxObj == null) {
+                return 0L;
+            }
+
+            byte[] mask = new byte[40];
+            double[] xos = new double[40];
+            double[] yos = new double[40];
+            double[] zos = new double[40];
+            byte[] perms = new byte[40 * 256];
+
+            int active = 0;
+            for (int p = 0; p < 8; p++) {
+                Object oct = mPerlinGetOctave.invoke(mainObj, p);
+                if (fillImprovedOctave(oct, p, mask, xos, yos, zos, perms)) {
+                    active++;
+                }
+            }
+            for (int r = 0; r < 16; r++) {
+                Object minOct = mPerlinGetOctave.invoke(minObj, r);
+                if (fillImprovedOctave(minOct, 8 + r, mask, xos, yos, zos, perms)) {
+                    active++;
+                }
+                Object maxOct = mPerlinGetOctave.invoke(maxObj, r);
+                if (fillImprovedOctave(maxOct, 24 + r, mask, xos, yos, zos, perms)) {
+                    active++;
+                }
+            }
+            if (active == 0) {
+                return 0L;
+            }
+
+            double xzMult = fBlendXzMult.getDouble(blendedNoise);
+            double yMult = fBlendYMult.getDouble(blendedNoise);
+            double xzFactor = fBlendXzFactor.getDouble(blendedNoise);
+            double yFactor = fBlendYFactor.getDouble(blendedNoise);
+            double smear = fBlendSmear.getDouble(blendedNoise);
+
+            try (Arena local = Arena.ofConfined()) {
+                MemorySegment sMask = local.allocateFrom(ValueLayout.JAVA_BYTE, mask);
+                MemorySegment sXos = local.allocateFrom(ValueLayout.JAVA_DOUBLE, xos);
+                MemorySegment sYos = local.allocateFrom(ValueLayout.JAVA_DOUBLE, yos);
+                MemorySegment sZos = local.allocateFrom(ValueLayout.JAVA_DOUBLE, zos);
+                MemorySegment sPerms = local.allocateFrom(ValueLayout.JAVA_BYTE, perms);
+
+                long handle = bridge.blendedNoiseCreate(
+                    sMask, sXos, sYos, sZos, sPerms,
+                    xzMult, yMult, xzFactor, yFactor, smear
+                );
+                if (handle != 0L) {
+                    CLEANER.register(blendedNoise, () -> {
+                        try {
+                            bridge.blendedNoiseFree(handle);
+                        } catch (Throwable ignored) {}
+                    });
+                }
+                return handle;
+            }
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    private static boolean fillImprovedOctave(
+        Object oct,
+        int slot,
+        byte[] mask,
+        double[] xos,
+        double[] yos,
+        double[] zos,
+        byte[] perms
+    ) throws IllegalAccessException {
+        if (oct == null) {
+            return false;
+        }
+        byte[] p = (byte[]) fPerm.get(oct);
+        if (p == null || p.length < 256) {
+            return false;
+        }
+        mask[slot] = 1;
+        xos[slot] = fXo.getDouble(oct);
+        yos[slot] = fYo.getDouble(oct);
+        zos[slot] = fZo.getDouble(oct);
+        System.arraycopy(p, 0, perms, slot * 256, 256);
+        return true;
+    }
+
+    private static synchronized void ensureSimplexFields(Object perlinSimplex) throws Throwable {
+        if (simplexFieldsResolved) {
+            return;
+        }
+        Class<?> cls = perlinSimplex.getClass();
+        fSimplexLevels = cls.getDeclaredField("noiseLevels");
+        fSimplexLevels.setAccessible(true);
+        fSimplexHighFreqIn = cls.getDeclaredField("highestFreqInputFactor");
+        fSimplexHighFreqIn.setAccessible(true);
+        fSimplexHighFreqVal = cls.getDeclaredField("highestFreqValueFactor");
+        fSimplexHighFreqVal.setAccessible(true);
+
+        Class<?> simplexCls = fSimplexLevels.getType().getComponentType();
+        fSimplexPerm = simplexCls.getDeclaredField("p");
+        fSimplexPerm.setAccessible(true);
+        fSimplexXo = simplexCls.getDeclaredField("xo");
+        fSimplexXo.setAccessible(true);
+        fSimplexYo = simplexCls.getDeclaredField("yo");
+        fSimplexYo.setAccessible(true);
+        simplexFieldsResolved = true;
+    }
+
+    /**
+     * Compile a multi-octave Minecraft `PerlinSimplexNoise` into a lock-free Rust 2D simplex handle (`0L` on fallback).
+     */
+    public static long compilePerlinSimplex(Object perlinSimplex) {
+        OxideNativeBridge bridge = OxideCompanionMod.bridgeOrInit();
+        if (bridge == null || perlinSimplex == null) {
+            return 0L;
+        }
+        try {
+            ensureSimplexFields(perlinSimplex);
+            Object[] octaves = (Object[]) fSimplexLevels.get(perlinSimplex);
+            if (octaves == null || octaves.length < 2 || octaves.length > 64) {
+                return 0L;
+            }
+            int count = octaves.length;
+            byte[] mask = new byte[count];
+            double[] xos = new double[count];
+            double[] yos = new double[count];
+            byte[] perms = new byte[count * 256];
+
+            int active = 0;
+            for (int i = 0; i < count; i++) {
+                Object oct = octaves[i];
+                if (oct != null) {
+                    int[] pInt = (int[]) fSimplexPerm.get(oct);
+                    if (pInt == null || pInt.length < 256) {
+                        return 0L;
+                    }
+                    mask[i] = 1;
+                    xos[i] = fSimplexXo.getDouble(oct);
+                    yos[i] = fSimplexYo.getDouble(oct);
+                    int base = i * 256;
+                    for (int k = 0; k < 256; k++) {
+                        perms[base + k] = (byte) (pInt[k] & 255);
+                    }
+                    active++;
+                }
+            }
+            if (active < 2) {
+                return 0L;
+            }
+
+            double hiFreqIn = fSimplexHighFreqIn.getDouble(perlinSimplex);
+            double hiFreqVal = fSimplexHighFreqVal.getDouble(perlinSimplex);
+
+            try (Arena local = Arena.ofConfined()) {
+                MemorySegment sMask = local.allocateFrom(ValueLayout.JAVA_BYTE, mask);
+                MemorySegment sXos = local.allocateFrom(ValueLayout.JAVA_DOUBLE, xos);
+                MemorySegment sYos = local.allocateFrom(ValueLayout.JAVA_DOUBLE, yos);
+                MemorySegment sPerms = local.allocateFrom(ValueLayout.JAVA_BYTE, perms);
+
+                long handle = bridge.perlinSimplexCreate(
+                    count, sMask, sXos, sYos, sPerms, hiFreqIn, hiFreqVal
+                );
+                if (handle != 0L) {
+                    CLEANER.register(perlinSimplex, () -> {
+                        try {
+                            bridge.perlinSimplexFree(handle);
+                        } catch (Throwable ignored) {}
+                    });
+                }
+                return handle;
+            }
+        } catch (Throwable ignored) {
+            return 0L;
         }
     }
 }

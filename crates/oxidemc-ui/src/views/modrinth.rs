@@ -1,7 +1,8 @@
 use crate::app::{Message, OxideApp};
 use crate::i18n::Labeled;
 use crate::theme::{
-    Palette, card_style, input_style, nav_button, primary_button, secondary_button, subtle_box,
+    Palette, card_style, ghost_button, input_style, nav_button, primary_button, secondary_button,
+    segmented_bar, segmented_tab_button, subtle_box,
 };
 use crate::views::{format_downloads, neutral_tag};
 use iced::widget::{
@@ -50,17 +51,18 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     ]
     .align_y(Alignment::Center);
 
-    // Content Type Tabs
-    let mut type_tabs = row![].spacing(8).align_y(Alignment::Center);
+    // Segmented Content Type Tabs
+    let mut type_tabs_row = row![].spacing(4).align_y(Alignment::Center);
     for pt in ProjectType::ALL {
         let active = app.modrinth_type == *pt;
-        type_tabs = type_tabs.push(
-            button(text(pt.display_name()).size(13))
-                .padding([8, 14])
-                .style(nav_button(p, active))
+        type_tabs_row = type_tabs_row.push(
+            button(text(pt.display_name()).size(12))
+                .padding([6, 12])
+                .style(segmented_tab_button(p, active))
                 .on_press(Message::ModrinthTypeChanged(*pt)),
         );
     }
+    let type_tabs = container(type_tabs_row).padding(3).style(segmented_bar(p));
 
     // Localized SortOrder picker
     let sort_options: Vec<Labeled<SortOrder>> = SortOrder::ALL
@@ -330,16 +332,16 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             if app.modrinth_type != ProjectType::Modpack {
                 right_actions = right_actions.push(
                     button(text(i18n.t("Versions", "Phiên bản")).size(12))
-                        .padding([8, 10])
-                        .style(secondary_button(p))
+                        .padding([7, 10])
+                        .style(ghost_button(p))
                         .on_press(Message::InspectModrinthVersions(hit.clone())),
                 );
             }
             right_actions = right_actions
                 .push(
                     button(text(i18n.t("Web", "Web")).size(12))
-                        .padding([8, 10])
-                        .style(secondary_button(p))
+                        .padding([7, 10])
+                        .style(ghost_button(p))
                         .on_press(Message::OpenUrl(web_url)),
                 )
                 .push(action_btn);
@@ -372,7 +374,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     thumb,
                     column![
                         row![
-                            text(&hit.title).size(16).color(p.text),
+                            text(&hit.title).size(15).color(p.text),
                             text(format!("{} {}", i18n.t("by", "bởi"), hit.author))
                                 .size(12)
                                 .color(p.text_muted),
@@ -387,17 +389,17 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
-                        text(&hit.description).size(13).color(p.text_muted),
+                        text(&hit.description).size(12).color(p.text_secondary),
                         cats_row,
                     ]
                     .spacing(6)
                     .width(Length::Fill),
                     right_actions,
                 ]
-                .spacing(12)
+                .spacing(14)
                 .align_y(Alignment::Center),
             )
-            .padding(14)
+            .padding([14, 16])
             .width(Length::Fill)
             .style(card_style(p));
 

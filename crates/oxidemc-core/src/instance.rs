@@ -313,11 +313,8 @@ impl<'a> InstanceManager<'a> {
 
     pub fn save(&self, instance: &Instance) -> CoreResult<()> {
         let path = instance.config_path(self.paths);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let body = serde_json::to_string_pretty(instance)?;
-        std::fs::write(path, body)?;
+        crate::security::write_file_atomic(&path, body.as_bytes())?;
         Ok(())
     }
 

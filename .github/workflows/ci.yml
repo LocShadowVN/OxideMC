@@ -76,7 +76,7 @@ jobs:
           ! ldd target/release/oxidemc | grep -qi "libssl"
 
   companion-mod-check:
-    name: Companion Mod Build (Java 25 FFM)
+    name: Companion Mod Build (Java 22+ FFM ABI v5)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -84,5 +84,5 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
-      - name: Build oxide-companion.jar
+      - name: Build oxide-companion.jar (Java 22+ target)
         run: sh oxide-companion-mod/build.sh && ls -lh oxide-companion-mod/build/oxide-companion.jar

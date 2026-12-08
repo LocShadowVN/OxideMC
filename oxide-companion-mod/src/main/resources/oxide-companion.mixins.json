@@ -9,7 +9,10 @@
     "RustBitStorageMixin",
     "RustPerlinNoiseMixin",
     "RustPerlinNoiseExMixin",
-    "RustNormalNoiseMixin"
+    "RustNormalNoiseMixin",
+    "RustBlendedNoiseMixin",
+    "RustPerlinSimplexNoiseMixin",
+    "RustBiomeVoronoiMixin"
   ],
   "client": [
     "RustEntityOcclusionMixin",

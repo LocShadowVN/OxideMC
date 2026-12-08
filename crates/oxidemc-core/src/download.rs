@@ -276,12 +276,16 @@ async fn download_batch_with_mode(
 }
 
 /// Download & disk-cache a small icon or player avatar image (max 512 KiB) for instant UI display.
+/// Enforces HTTPS host allowlist, streaming byte cap (no unbounded memory buffering), and image header check.
 pub async fn fetch_cached_image_bytes(
     http: &Client,
     cache_dir: &Path,
     cache_key: &str,
     url: &str,
 ) -> CoreResult<Vec<u8>> {
+    const MAX_ICON_BYTES: usize = 512 * 1024;
+    crate::security::validate_https_url(url, Some(crate::security::TRUSTED_IMAGE_HOSTS))?;
+
     let icons_dir = cache_dir.join("icons");
     let safe_key: String = cache_key
         .chars()
@@ -298,19 +302,43 @@ pub async fn fetch_cached_image_bytes(
     if cached_path.exists()
         && let Ok(bytes) = tokio::fs::read(&cached_path).await
         && !bytes.is_empty()
+        && bytes.len() <= MAX_ICON_BYTES
+        && crate::security::is_valid_image_magic(&bytes)
     {
         return Ok(bytes);
     }
 
     let resp = http.get(url).send().await?.error_for_status()?;
-    let bytes = resp.bytes().await?.to_vec();
-    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+    if let Some(len) = resp.content_length()
+        && len > MAX_ICON_BYTES as u64
+    {
         return Err(CoreError::InvalidState(
-            "Ảnh icon trống hoặc vượt quá giới hạn 512 KiB".to_string(),
+            "Image exceeds 512 KiB safety limit".to_string(),
+        ));
+    }
+
+    let mut bytes = Vec::with_capacity(16 * 1024);
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let data = chunk?;
+        if bytes.len().saturating_add(data.len()) > MAX_ICON_BYTES {
+            return Err(CoreError::InvalidState(
+                "Image exceeded 512 KiB safety limit during stream".to_string(),
+            ));
+        }
+        bytes.extend_from_slice(&data);
+    }
+
+    if bytes.is_empty() || !crate::security::is_valid_image_magic(&bytes) {
+        return Err(CoreError::InvalidState(
+            "Rejected empty or invalid image payload".to_string(),
         ));
     }
 
     tokio::fs::create_dir_all(&icons_dir).await?;
-    let _ = tokio::fs::write(&cached_path, &bytes).await;
+    let tmp_path = icons_dir.join(format!(".{safe_key}.part"));
+    if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
+        let _ = tokio::fs::rename(&tmp_path, &cached_path).await;
+    }
     Ok(bytes)
 }

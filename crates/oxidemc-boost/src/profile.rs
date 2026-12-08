@@ -119,7 +119,7 @@ pub fn locate_companion_mod_jar() -> Option<PathBuf> {
 }
 
 /// Automatically copy or remove `oxide-companion.jar` in a Fabric/Oxide/Quilt instance's `mods/` folder
-/// when running Java 25+ with OxideBoost enabled.
+/// when running Java 22+ (required for Project Panama FFM API) with OxideBoost enabled.
 pub fn sync_companion_mod(
     instance_dir: &Path,
     loader: ModLoader,
@@ -133,9 +133,21 @@ pub fn sync_companion_mod(
         ModLoader::Oxide | ModLoader::Fabric | ModLoader::Quilt
     );
 
-    if !enable || !supported_loader || java_major < 25 {
+    // Never follow or overwrite a symlink in mods/
+    if let Ok(meta) = std::fs::symlink_metadata(&target)
+        && meta.file_type().is_symlink()
+    {
+        return Some("Oxide Companion Mod sync skipped (symlink detected in mods/)".to_string());
+    }
+
+    if !enable || !supported_loader || java_major < 22 {
         if target.is_file() {
             let _ = std::fs::remove_file(&target);
+        }
+        if enable && supported_loader && java_major < 22 {
+            return Some(format!(
+                "OxideEngine Rust Companion Mod requires Java 22+ (active runtime is Java {java_major}) — using JVM-only OxideBoost"
+            ));
         }
         return None;
     }
@@ -143,11 +155,22 @@ pub fn sync_companion_mod(
     let source = locate_companion_mod_jar()?;
     let _ = std::fs::create_dir_all(&mods_dir);
     let src_bytes = std::fs::read(&source).ok()?;
-    let needs_copy = std::fs::read(&target).ok().as_deref() != Some(src_bytes.as_slice());
-    if needs_copy && std::fs::write(&target, &src_bytes).is_err() {
-        return None;
+    let same_len = std::fs::metadata(&target)
+        .map(|m| m.len() == src_bytes.len() as u64)
+        .unwrap_or(false);
+    let needs_copy =
+        !same_len || std::fs::read(&target).ok().as_deref() != Some(src_bytes.as_slice());
+    if needs_copy {
+        let tmp = mods_dir.join(format!(".{COMPANION_MOD_FILENAME}.tmp"));
+        if std::fs::write(&tmp, &src_bytes).is_err() || std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return None;
+        }
     }
-    Some(format!("Oxide Companion Mod synced ({})", target.display()))
+    Some(format!(
+        "Oxide Companion Mod synced for Java {java_major}+ ({})",
+        target.display()
+    ))
 }
 
 /// Remove cached Java 25 AOT files for an instance (used on fingerprint mismatch or early crash recovery).

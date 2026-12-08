@@ -49,6 +49,125 @@ pub const fn voxel_index(x: usize, y: usize, z: usize) -> usize {
     (y << 8) | (z << 4) | x
 }
 
+/// Greedy-mesh a 16×16×16 chunk section directly into a caller-provided slice (`out`) with zero heap allocation.
+/// Returns the number of emitted quads (clamped to `out.len()`).
+pub fn greedy_mesh_section_into(voxels: &[u16; SECTION_VOLUME], out: &mut [GreedyQuad]) -> usize {
+    if out.is_empty() {
+        return 0;
+    }
+    let mut written = 0usize;
+    let cap = out.len();
+
+    let axes: [(usize, usize, usize, isize, FaceDir); 6] = [
+        (0, 2, 1, 1, FaceDir::PosX),
+        (0, 2, 1, -1, FaceDir::NegX),
+        (1, 0, 2, 1, FaceDir::PosY),
+        (1, 0, 2, -1, FaceDir::NegY),
+        (2, 0, 1, 1, FaceDir::PosZ),
+        (2, 0, 1, -1, FaceDir::NegZ),
+    ];
+
+    let mut mask = [0u16; SECTION_DIM * SECTION_DIM];
+
+    for (d_axis, u_axis, v_axis, step, face) in axes {
+        for d in 0..SECTION_DIM {
+            let mut slice_non_empty = false;
+            for v in 0..SECTION_DIM {
+                for u in 0..SECTION_DIM {
+                    let mut coord = [0usize; 3];
+                    coord[d_axis] = d;
+                    coord[u_axis] = u;
+                    coord[v_axis] = v;
+
+                    let mat = voxels[voxel_index(coord[0], coord[1], coord[2])];
+                    let exposed = if mat == 0 {
+                        0
+                    } else {
+                        let nd = d as isize + step;
+                        if !(0..SECTION_DIM as isize).contains(&nd) {
+                            mat
+                        } else {
+                            let mut ncoord = coord;
+                            ncoord[d_axis] = nd as usize;
+                            if voxels[voxel_index(ncoord[0], ncoord[1], ncoord[2])] == 0 {
+                                mat
+                            } else {
+                                0
+                            }
+                        }
+                    };
+                    mask[v * SECTION_DIM + u] = exposed;
+                    if exposed != 0 {
+                        slice_non_empty = true;
+                    }
+                }
+            }
+
+            if !slice_non_empty {
+                continue;
+            }
+
+            for v in 0..SECTION_DIM {
+                let mut u = 0usize;
+                while u < SECTION_DIM {
+                    let mat = mask[v * SECTION_DIM + u];
+                    if mat == 0 {
+                        u += 1;
+                        continue;
+                    }
+
+                    let mut w = 1usize;
+                    while u + w < SECTION_DIM && mask[v * SECTION_DIM + u + w] == mat {
+                        w += 1;
+                    }
+
+                    let mut h = 1usize;
+                    'grow_v: while v + h < SECTION_DIM {
+                        let row_base = (v + h) * SECTION_DIM + u;
+                        for k in 0..w {
+                            if mask[row_base + k] != mat {
+                                break 'grow_v;
+                            }
+                        }
+                        h += 1;
+                    }
+
+                    for dy in 0..h {
+                        let row_base = (v + dy) * SECTION_DIM + u;
+                        for dx in 0..w {
+                            mask[row_base + dx] = 0;
+                        }
+                    }
+
+                    if written >= cap {
+                        return written;
+                    }
+
+                    let mut origin = [0usize; 3];
+                    origin[d_axis] = d;
+                    origin[u_axis] = u;
+                    origin[v_axis] = v;
+
+                    out[written] = GreedyQuad {
+                        x: origin[0] as u8,
+                        y: origin[1] as u8,
+                        z: origin[2] as u8,
+                        width: w as u8,
+                        height: h as u8,
+                        face: face as u8,
+                        material_id: mat,
+                    };
+                    written += 1;
+
+                    u += w;
+                }
+            }
+        }
+    }
+
+    written
+}
+
 /// Greedy-mesh a 16×16×16 chunk section (`voxels` in Minecraft YZX order; `0` = air/non-occluding).
 /// Writes compact `GreedyQuad` structs into `out` and returns the total emitted quad count.
 pub fn greedy_mesh_section(voxels: &[u16; SECTION_VOLUME], out: &mut Vec<GreedyQuad>) -> usize {

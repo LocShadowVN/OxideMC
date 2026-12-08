@@ -412,6 +412,8 @@ pub async fn install_adoptium_jre(
     let jdk_url = format!(
         "https://api.adoptium.net/v3/binary/latest/{major_version}/ga/{os}/{arch}/jdk/hotspot/normal/eclipse"
     );
+    crate::security::validate_https_url(&jre_url, Some(crate::security::TRUSTED_JAVA_HOSTS))?;
+    crate::security::validate_https_url(&jdk_url, Some(crate::security::TRUSTED_JAVA_HOSTS))?;
 
     let dest_dir = runtimes_dir.join(format!("temurin-{major_version}"));
     if let Some(existing) = find_java_bin_under(&dest_dir)
@@ -477,12 +479,22 @@ pub async fn install_adoptium_jre(
         if is_zip {
             let file = std::fs::File::open(&archive_clone)?;
             let mut archive = zip::ZipArchive::new(file)?;
+            if archive.len() > crate::security::MAX_ARCHIVE_ENTRIES {
+                return Err(CoreError::InvalidState(
+                    "Java ZIP archive exceeded maximum entry limit".to_string(),
+                ));
+            }
+            let mut total_written = 0u64;
             for i in 0..archive.len() {
                 let mut entry = archive.by_index(i)?;
+                if crate::security::is_zip_symlink(entry.unix_mode()) {
+                    continue;
+                }
                 let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
                     continue;
                 };
-                let out_path = dest_clone.join(rel);
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                let out_path = crate::modrinth::safe_join(&dest_clone, &rel_str)?;
                 if entry.is_dir() {
                     std::fs::create_dir_all(&out_path)?;
                 } else {
@@ -490,14 +502,75 @@ pub async fn install_adoptium_jre(
                         std::fs::create_dir_all(p)?;
                     }
                     let mut out_file = std::fs::File::create(&out_path)?;
-                    std::io::copy(&mut entry, &mut out_file)?;
+                    crate::security::copy_limited(
+                        &mut entry,
+                        &mut out_file,
+                        crate::security::MAX_ARCHIVE_FILE_BYTES,
+                        &mut total_written,
+                        crate::security::MAX_ARCHIVE_TOTAL_BYTES,
+                    )?;
                 }
             }
         } else {
             let file = std::fs::File::open(&archive_clone)?;
             let gz = GzDecoder::new(file);
             let mut tar = tar::Archive::new(gz);
-            tar.unpack(&dest_clone)?;
+            let mut total_written = 0u64;
+            let mut count = 0usize;
+            for entry_res in tar.entries()? {
+                let mut entry = entry_res?;
+                count += 1;
+                if count > crate::security::MAX_ARCHIVE_ENTRIES {
+                    return Err(CoreError::InvalidState(
+                        "Java TAR archive exceeded maximum entry limit".to_string(),
+                    ));
+                }
+                let etype = entry.header().entry_type();
+                if !(etype.is_file() || etype.is_dir() || etype.is_symlink()) {
+                    continue;
+                }
+                let raw_path = entry.path()?.into_owned();
+                let rel_str = raw_path.to_string_lossy().replace('\\', "/");
+                let out_path = crate::modrinth::safe_join(&dest_clone, &rel_str)?;
+                if etype.is_dir() {
+                    std::fs::create_dir_all(&out_path)?;
+                } else if etype.is_symlink() {
+                    // Only permit relative symlinks that stay inside dest_clone
+                    if let Ok(Some(link)) = entry.link_name()
+                        && !link.is_absolute()
+                        && let Some(parent) = out_path.parent()
+                    {
+                        let link_str = link.to_string_lossy().replace('\\', "/");
+                        if !link_str.contains("..") {
+                            let _ = std::fs::create_dir_all(parent);
+                            let _ = std::fs::remove_file(&out_path);
+                            #[cfg(unix)]
+                            let _ = std::os::unix::fs::symlink(link.as_ref(), &out_path);
+                        }
+                    }
+                } else {
+                    if let Some(p) = out_path.parent() {
+                        std::fs::create_dir_all(p)?;
+                    }
+                    let mut out_file = std::fs::File::create(&out_path)?;
+                    crate::security::copy_limited(
+                        &mut entry,
+                        &mut out_file,
+                        crate::security::MAX_ARCHIVE_FILE_BYTES,
+                        &mut total_written,
+                        crate::security::MAX_ARCHIVE_TOTAL_BYTES,
+                    )?;
+                    #[cfg(unix)]
+                    if let Ok(mode) = entry.header().mode() {
+                        use std::os::unix::fs::PermissionsExt;
+                        let safe_mode = (mode & 0o755) | 0o600;
+                        let _ = std::fs::set_permissions(
+                            &out_path,
+                            std::fs::Permissions::from_mode(safe_mode),
+                        );
+                    }
+                }
+            }
         }
         let _ = std::fs::remove_file(&archive_clone);
         Ok(())

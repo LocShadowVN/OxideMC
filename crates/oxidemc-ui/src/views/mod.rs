@@ -15,7 +15,7 @@ pub fn divider<'a, M: 'a>(p: Palette) -> Element<'a, M> {
         .width(Length::Fill)
         .height(1)
         .style(move |_| container::Style {
-            background: Some(iced::Background::Color(p.border)),
+            background: Some(iced::Background::Color(p.border_subtle)),
             ..Default::default()
         })
         .into()
@@ -43,7 +43,7 @@ pub fn format_bytes(n: u64) -> String {
 
 pub fn pill<'a, M: 'a>(label: impl Into<String>, bg: Color, fg: Color) -> Element<'a, M> {
     container(iced::widget::text(label.into()).size(11).color(fg))
-        .padding([2, 7])
+        .padding([3, 8])
         .style(crate::theme::badge_style(bg, fg))
         .into()
 }
@@ -54,7 +54,7 @@ pub fn neutral_tag<'a, M: 'a>(label: impl Into<String>, p: Palette) -> Element<'
             .size(11)
             .color(p.text_muted),
     )
-    .padding([2, 7])
+    .padding([3, 8])
     .style(crate::theme::tag_style(p))
     .into()
 }

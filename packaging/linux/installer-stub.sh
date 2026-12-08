@@ -16,10 +16,14 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 ARCHIVE_LINE="$(awk '/^__ARCHIVE_BELOW__$/{print NR + 1; exit 0;}' "$0")"
 tail -n +"$ARCHIVE_LINE" "$0" | tar -xz -C "$TMP_DIR"
 
-install -m 0755 "$TMP_DIR/oxidemc" "$BIN_DIR/oxidemc"
-install -m 0644 "$TMP_DIR/liboxidemc_native.so" "$LIB_DIR/liboxidemc_native.so"
+# Atomic install via temp + mv avoids ETXTBSY when self-updating a running OxideMC instance
+install -m 0755 "$TMP_DIR/oxidemc" "$BIN_DIR/oxidemc.new"
+mv -f "$BIN_DIR/oxidemc.new" "$BIN_DIR/oxidemc"
+install -m 0644 "$TMP_DIR/liboxidemc_native.so" "$LIB_DIR/liboxidemc_native.so.new"
+mv -f "$LIB_DIR/liboxidemc_native.so.new" "$LIB_DIR/liboxidemc_native.so"
 if [ -f "$TMP_DIR/oxide-companion.jar" ]; then
-  install -m 0644 "$TMP_DIR/oxide-companion.jar" "$LIB_DIR/oxide-companion.jar"
+  install -m 0644 "$TMP_DIR/oxide-companion.jar" "$LIB_DIR/oxide-companion.jar.new"
+  mv -f "$LIB_DIR/oxide-companion.jar.new" "$LIB_DIR/oxide-companion.jar"
 fi
 install -m 0644 "$TMP_DIR/oxidemc.svg" "$ICON_DIR/oxidemc.svg"
 

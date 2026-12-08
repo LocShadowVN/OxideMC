@@ -1,12 +1,16 @@
-//! Stable C ABI (`extern "C"`) entry points for Java 25 Project Panama FFM API (`java.lang.foreign`).
+//! Stable C ABI (`extern "C"`) entry points for Java 22+ Project Panama FFM API (`java.lang.foreign`).
 //!
 //! All functions validate null pointers and buffer lengths safely before dereferencing.
 
 use crate::ABI_VERSION;
+use crate::biome::voronoi_biome_corner;
 use crate::frustum::Frustum;
-use crate::greedy_mesh::{GreedyQuad, SECTION_VOLUME, greedy_mesh_section};
+use crate::greedy_mesh::{GreedyQuad, SECTION_VOLUME, greedy_mesh_section_into};
 use crate::morton::morton3d_encode;
-use crate::noise::{CompiledPerlinNoise, NORMAL_NOISE_INPUT_FACTOR, improved_noise_sample};
+use crate::noise::{
+    CompiledBlendedNoise, CompiledPerlinNoise, CompiledPerlinSimplexNoise,
+    NORMAL_NOISE_INPUT_FACTOR, improved_noise_sample,
+};
 use crate::occlusion::{global_world_grid, is_ray_occluded};
 use crate::palette::{
     pack_bitstorage_u32, pack_palette_indices, unpack_bitstorage_u32, unpack_palette_indices,
@@ -178,13 +182,8 @@ pub unsafe extern "C" fn oxidemc_greedy_mesh_section(
         return 0;
     };
 
-    let mut temp = Vec::with_capacity(out_capacity.min(1024));
-    greedy_mesh_section(voxel_arr, &mut temp);
-
-    let to_copy = temp.len().min(out_capacity);
-    let out_slice = unsafe { slice::from_raw_parts_mut(out_quads, to_copy) };
-    out_slice.copy_from_slice(&temp[..to_copy]);
-    to_copy
+    let out_slice = unsafe { slice::from_raw_parts_mut(out_quads, out_capacity) };
+    greedy_mesh_section_into(voxel_arr, out_slice)
 }
 
 /// Test 3D Amanatides–Woo DDA occlusion between `start` and `end` against a 512-byte opacity bitset (`64 * u64`).
@@ -264,9 +263,7 @@ pub unsafe extern "C" fn oxidemc_pack_bitstorage_u32(
 /// Clear the global 3D world occlusion ring grid in O(1) time (e.g. on dimension/world change).
 #[unsafe(no_mangle)]
 pub extern "C" fn oxidemc_world_clear() {
-    if let Ok(mut grid) = global_world_grid().write() {
-        grid.clear();
-    }
+    global_world_grid().clear();
 }
 
 /// Upload a 512-byte (`64 * u64`) full-cube opacity bitset for world chunk section `(sx, sy, sz)`.
@@ -282,21 +279,17 @@ pub unsafe extern "C" fn oxidemc_world_set_section(sx: i32, sy: i32, sz: i32, bi
     let Ok(bits): Result<&[u64; 64], _> = slice_u64.try_into() else {
         return;
     };
-    if let Ok(mut grid) = global_world_grid().write() {
-        grid.set_section(sx, sy, sz, bits);
-    }
+    global_world_grid().set_section(sx, sy, sz, bits);
 }
 
 /// Mark a chunk section `(sx, sy, sz)` as uniformly transparent (`all_opaque == 0`) or solid (`!= 0`).
 #[unsafe(no_mangle)]
 pub extern "C" fn oxidemc_world_set_section_uniform(sx: i32, sy: i32, sz: i32, all_opaque: u8) {
-    if let Ok(mut grid) = global_world_grid().write() {
-        grid.set_section_uniform(sx, sy, sz, all_opaque != 0);
-    }
+    global_world_grid().set_section_uniform(sx, sy, sz, all_opaque != 0);
 }
 
-/// Multi-section 3D DDA occlusion check for an entity / block-entity AABB from camera `(cam_x, cam_y, cam_z)`.
-/// Returns `1` if fully occluded behind solid blocks, `0` if visible or uncertain.
+/// Lock-free multi-section 3D DDA occlusion check for an entity / block-entity AABB from camera `(cam_x, cam_y, cam_z)`.
+/// Safe for Java 22+ `Linker.Option.critical(false)`. Returns `1` if fully occluded, `0` if visible.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn oxidemc_world_is_aabb_occluded(
@@ -310,18 +303,15 @@ pub extern "C" fn oxidemc_world_is_aabb_occluded(
     max_y: f32,
     max_z: f32,
 ) -> u8 {
-    let Ok(grid) = global_world_grid().read() else {
-        return 0;
-    };
-    u8::from(grid.is_aabb_occluded(
+    u8::from(global_world_grid().is_aabb_occluded(
         [cam_x, cam_y, cam_z],
         [min_x, min_y, min_z],
         [max_x, max_y, max_z],
     ))
 }
 
-/// Multi-section 3D DDA line-of-sight occlusion check from camera to a single world point (e.g. particle).
-/// Returns `1` if occluded behind solid opaque blocks, `0` if visible.
+/// Lock-free multi-section 3D DDA line-of-sight occlusion check from camera to a single world point.
+/// Safe for Java 22+ `Linker.Option.critical(false)`. Returns `1` if occluded, `0` if visible.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxidemc_world_is_point_occluded(
     cam_x: f32,
@@ -331,13 +321,10 @@ pub extern "C" fn oxidemc_world_is_point_occluded(
     py: f32,
     pz: f32,
 ) -> u8 {
-    let Ok(grid) = global_world_grid().read() else {
-        return 0;
-    };
-    u8::from(grid.is_ray_occluded([cam_x, cam_y, cam_z], [px, py, pz]))
+    u8::from(global_world_grid().is_ray_occluded([cam_x, cam_y, cam_z], [px, py, pz]))
 }
 
-/// Batch multi-section 3D DDA occlusion check for `count` AABBs stored as SoA float arrays.
+/// Batch lock-free multi-section 3D DDA occlusion check for `count` AABBs stored as SoA float arrays.
 /// Writes `1` (visible) or `0` (occluded) into `out_visible`. Returns visible count.
 ///
 /// # Safety
@@ -368,9 +355,7 @@ pub unsafe extern "C" fn oxidemc_world_cull_aabbs_batch(
     {
         return 0;
     }
-    let Ok(grid) = global_world_grid().read() else {
-        return count;
-    };
+    let grid = global_world_grid();
     let min_x = unsafe { slice::from_raw_parts(min_xs, count) };
     let min_y = unsafe { slice::from_raw_parts(min_ys, count) };
     let min_z = unsafe { slice::from_raw_parts(min_zs, count) };
@@ -543,4 +528,171 @@ pub unsafe extern "C" fn oxidemc_perlin_free(handle: u64) {
             drop(Box::from_raw(ptr));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// ABI v5 Expanded World-Gen & Biome Rust Kernels (Java 22+ FFM critical())
+// ---------------------------------------------------------------------------
+
+/// Compile a 40-octave Minecraft `BlendedNoise` (`8 main + 16 minLimit + 16 maxLimit`) into one native handle.
+/// Returns `0` on invalid input. Free with `oxidemc_blended_noise_free`.
+///
+/// # Safety
+/// `present_mask`, `xos`, `yos`, `zos` must point to 40 elements; `perms` must point to `40 * 256` bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn oxidemc_blended_noise_create(
+    present_mask: *const u8,
+    xos: *const f64,
+    yos: *const f64,
+    zos: *const f64,
+    perms: *const u8,
+    xz_multiplier: f64,
+    y_multiplier: f64,
+    xz_factor: f64,
+    y_factor: f64,
+    smear_scale_multiplier: f64,
+) -> u64 {
+    if present_mask.is_null() || xos.is_null() || yos.is_null() || zos.is_null() || perms.is_null()
+    {
+        return 0;
+    }
+    let mask = unsafe { slice::from_raw_parts(present_mask, 40) };
+    let xs = unsafe { slice::from_raw_parts(xos, 40) };
+    let ys = unsafe { slice::from_raw_parts(yos, 40) };
+    let zs = unsafe { slice::from_raw_parts(zos, 40) };
+    let ps = unsafe { slice::from_raw_parts(perms, 40 * 256) };
+
+    match CompiledBlendedNoise::from_flattened(
+        mask,
+        xs,
+        ys,
+        zs,
+        ps,
+        xz_multiplier,
+        y_multiplier,
+        xz_factor,
+        y_factor,
+        smear_scale_multiplier,
+    ) {
+        Some(compiled) => Box::into_raw(Box::new(compiled)) as usize as u64,
+        None => 0,
+    }
+}
+
+/// Lock-free fused 40-octave `BlendedNoise.compute(FunctionContext)` evaluation (ABI v5).
+///
+/// # Safety
+/// `handle` must be a live handle returned by `oxidemc_blended_noise_create` (or `0`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_blended_noise_sample(
+    handle: u64,
+    block_x: i32,
+    block_y: i32,
+    block_z: i32,
+) -> f64 {
+    if handle == 0 {
+        return 0.0;
+    }
+    let ptr = handle as usize as *const CompiledBlendedNoise;
+    unsafe { (*ptr).sample(block_x, block_y, block_z) }
+}
+
+/// Release a compiled `BlendedNoise` handle.
+///
+/// # Safety
+/// `handle` must be `0` or a valid pointer from `oxidemc_blended_noise_create` not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_blended_noise_free(handle: u64) {
+    if handle != 0 {
+        let ptr = handle as usize as *mut CompiledBlendedNoise;
+        unsafe {
+            drop(Box::from_raw(ptr));
+        }
+    }
+}
+
+/// Compile a multi-octave 2D `PerlinSimplexNoise` into a lock-free native handle (ABI v5).
+///
+/// # Safety
+/// All arrays must hold `count` entries (`perms` must hold `count * 256` bytes).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_perlin_simplex_create(
+    count: usize,
+    present_mask: *const u8,
+    xos: *const f64,
+    yos: *const f64,
+    perms: *const u8,
+    highest_freq_input: f64,
+    highest_freq_value: f64,
+) -> u64 {
+    if count == 0
+        || count > 64
+        || present_mask.is_null()
+        || xos.is_null()
+        || yos.is_null()
+        || perms.is_null()
+    {
+        return 0;
+    }
+    let mask = unsafe { slice::from_raw_parts(present_mask, count) };
+    let xs = unsafe { slice::from_raw_parts(xos, count) };
+    let ys = unsafe { slice::from_raw_parts(yos, count) };
+    let ps = unsafe { slice::from_raw_parts(perms, count * 256) };
+
+    match CompiledPerlinSimplexNoise::from_octaves(
+        count,
+        mask,
+        xs,
+        ys,
+        ps,
+        highest_freq_input,
+        highest_freq_value,
+    ) {
+        Some(compiled) => Box::into_raw(Box::new(compiled)) as usize as u64,
+        None => 0,
+    }
+}
+
+/// Lock-free multi-octave 2D `PerlinSimplexNoise.getValue(x, z, useNoiseOffsets)` evaluation (ABI v5).
+///
+/// # Safety
+/// `handle` must be a live handle returned by `oxidemc_perlin_simplex_create` (or `0`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_perlin_simplex_sample(
+    handle: u64,
+    x: f64,
+    z: f64,
+    use_offsets: u8,
+) -> f64 {
+    if handle == 0 {
+        return 0.0;
+    }
+    let ptr = handle as usize as *const CompiledPerlinSimplexNoise;
+    unsafe { (*ptr).sample_2d(x, z, use_offsets != 0) }
+}
+
+/// Release a compiled `PerlinSimplexNoise` handle.
+///
+/// # Safety
+/// `handle` must be `0` or a valid pointer from `oxidemc_perlin_simplex_create` not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_perlin_simplex_free(handle: u64) {
+    if handle != 0 {
+        let ptr = handle as usize as *mut CompiledPerlinSimplexNoise;
+        unsafe {
+            drop(Box::from_raw(ptr));
+        }
+    }
+}
+
+/// Lock-free bit-exact Voronoi `BiomeManager.getBiome` winning corner bitmask (`0..=7`) (ABI v5).
+#[unsafe(no_mangle)]
+pub extern "C" fn oxidemc_biome_voronoi_corner(
+    biome_zoom_seed: i64,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> i32 {
+    voronoi_biome_corner(biome_zoom_seed, x, y, z) as i32
 }

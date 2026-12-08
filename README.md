@@ -11,27 +11,28 @@
 
 ## Key Features
 
-- **100% Pure Rust Stack & Multi-Language UI**:
-  - **Native GUI (`oxidemc-ui`)**: Built with `iced 0.14` (`wgpu` GPU renderer + `tiny-skia` software fallback), native Wayland / X11 / Windows / macOS support, Neutral Graphite Dark & Light themes, and live **English (default) / Vietnamese** language switching in Settings.
-  - **Pure-Rust Networking & Archives**: `reqwest 0.13` with `rustls` (zero system OpenSSL linkage), pure-Rust `zip`, `flate2` (`rust_backend`), and `tar`.
-  - **Sandboxed Scripting (`oxidemc-script`)**: Embedded `rhai 1.27` automation engine with operation-count limits to prevent runaway scripts.
+- **100% Pure Rust Stack & Minimalist Multi-Language UI**:
+  - **Native GUI (`oxidemc-ui`)**: Built with `iced 0.14` (`wgpu` GPU renderer + `tiny-skia` software fallback), native Wayland / X11 / Windows / macOS support, refined **Obsidian Graphite (Dark)** & **Porcelain Neutral (Light)** themes with harmonized native widgets, monochrome hairline SVG icons (zero colorful emoji clutter), and live **English (default) / Vietnamese** language switching in Settings.
+  - **SHA-256 Verified Auto-Updater with Auto-Restart (`oxidemc-core::updater`)**: Checks GitHub Releases, pins downloads strictly to official release assets with mandatory `SHA256SUMS.txt` verification, installs atomically, and **automatically restarts OxideMC** once installation finishes (Linux `.deb`/`.sh`, Windows `.exe`, macOS `.pkg`).
+  - **Defense-in-Depth Security (`oxidemc-core::security`)**: Global HTTPS-only `rustls` client, SSRF/browser URL validation, streaming size-capped image cache with magic-byte validation, Zip/Tar symlink-escape & Zip Bomb caps, atomic config/credential persistence (`0600` for `accounts.json`), full token redaction across logs, and sandboxed Rhai scripting (`oxidemc-script`).
 - **Minecraft 26.x & Java 25 Ready**:
   - Automatically maps Minecraft **26.1 / 26.2 / 26.3+ (and `26w*` snapshots)** → **Java 25**, `1.20.5–1.21.x` → **Java 21**, `1.17–1.20.4` → **Java 17**, and `≤ 1.16.5` → **Java 8** (always honoring Mojang Piston Meta v2 `javaVersion` first).
   - 1-click automatic download of Eclipse Adoptium Temurin portable runtimes (with automatic JRE → JDK fallback).
 - **OxideBoost — Lightweight Fast Loader & Ultra-FPS Runtime (`oxidemc-boost`)**:
   - **Zero Gameplay Impact**: Maximizes FPS, 1% lows, and startup speed without altering vanilla mechanics, redstone, mob AI, or server parity.
   - **Java 25 Next-Gen Optimizations**: Enables **Compact Object Headers** (`-XX:+UseCompactObjectHeaders`, JEP 519) for ~15–20% lower heap usage and better CPU cache locality, **Project Leyden AOT Class-Loading Cache** (`-XX:AOTCacheOutput` → `-XX:AOTCache`, JEP 483/515) for 40–60% faster warm launches, and **Generational ZGC** (`-XX:+UseZGC`) for sub-millisecond GC pauses.
-  - **Hardware-Aware GPU & OS Tuning**: Auto-detects CPU thread topology, system RAM, GPU vendor (NVIDIA / AMD / Intel), and Linux `gamemoderun`, automatically applying threaded OpenGL (`__GL_THREADED_OPTIMIZATIONS=1`, `MESA_GLTHREAD=true`), persistent shader caches, and optimal chunk-builder thread counts.
-  - **1-Click Zero-Impact Ultra-FPS Stack & Presets**: `Oxide (Ultra-FPS)` loader combines lightweight Fabric-compatible bootstrap with curated Modrinth performance mods (`sodium`, `lithium`, `immediatelyfast`, `ferrite-core`, `entityculling`, `modernfix`) and selectable presets (`Ultra FPS`, `Potato PC` for low-end/iGPU machines, `Balanced`, `Low Latency`).
-- **Incremental Rust-in-Minecraft Acceleration (`oxidemc-native` via Java 25 FFM API)**:
-  - Keeps the Minecraft JVM + Fabric/Quilt Mixin layer intact so **100% of Java mods remain compatible**, while progressively offloading CPU-heavy math and rendering bottlenecks to a native Rust shared library (`liboxidemc_native.so` / `.dll` / `.dylib`) via Java 25 Project Panama Foreign Function & Memory API (`--enable-native-access=ALL-UNNAMED -Doxidemc.native.lib=...`).
-  - **Mathematical & Algorithmic Kernels for Low-End Hardware**:
-    - **Bitmask 3D Greedy Meshing (`oxidemc_greedy_mesh_section`)**: merges coplanar adjacent faces per `16×16×16` chunk section, cutting triangle/quad count by **60%–99%** (e.g. a `16×16` flat floor collapses from 256 quads → 1 quad) with pixel-identical geometry.
-    - **Gribb–Hartmann Frustum & Spherical Fog Culling (`oxidemc_cull_sections_sphere_frustum`)**: Structure-of-Arrays SIMD-friendly visibility + circular fog radius rejection (~21.5% extra corner chunks culled on square grids with zero visual loss).
-    - **Amanatides–Woo 3D Voxel DDA Occlusion (`oxidemc_is_ray_occluded`)**: exact 3D line-of-sight traversal over a 512-byte L1-cache opacity bitset (`[u64; 64]`) to cull hidden entities behind walls in nanoseconds.
-    - **Bit-Packed Blockstate Palette Compression (`oxidemc_pack_palette_indices`) & 3D Morton Z-Order Curve (`oxidemc_morton3d_encode`)**: non-spanning 64-bit palette packing and spatial locality hashing for CPU L1/L2 cache coherence.
-    - **Built-in Live CPU Self-Benchmark**: click **Benchmark CPU** in Settings to measure Greedy Meshing quad reduction, Frustum+Fog throughput, and 3D DDA speed directly on your hardware.
-  - Includes a Java 25 FFM bridge (`crates/oxidemc-native/bridge/OxideNativeBridge.java`) and Fabric companion mod skeleton (`oxide-companion-mod/`).
+  - **Hardware-Aware GPU & OS Tuning**: Auto-detects CPU thread topology, system RAM, GPU vendor (NVIDIA / AMD / Intel), and Linux `gamemoderun`, automatically applying threaded OpenGL (`__GL_THREADED_OPTIMIZATIONS=1`, `MESA_GLTHREAD=true`, or low-contention single-thread Mesa on dual-core CPUs), persistent shader caches, and optimal chunk-builder thread counts.
+  - **1-Click Zero-Impact Ultra-FPS Stack & Presets**: `Oxide (Ultra-FPS)` loader combines lightweight Fabric-compatible bootstrap with curated Modrinth performance mods (`sodium`, `lithium`, `immediatelyfast`, `ferrite-core`, `entityculling`, `moreculling`, `badoptimizations`, `modernfix`) and selectable presets (`Ultra FPS`, `Potato PC` for low-end/iGPU machines, `Balanced`, `Low Latency`).
+- **Incremental Rust-in-Minecraft Engine (`oxidemc-native` ABI v5 + `oxide-companion-mod` via Java 22+ FFM API)**:
+  - > **Java 22+ Compatibility Requirement**: The **OxideEngine Rust Companion Mod** (`oxide-companion.jar` + `liboxidemc_native`) relies on the finalized **Java 22+ Foreign Function & Memory (FFM) API** (`java.lang.foreign`, JEP 454). Consequently, **the Rust mod only runs on Minecraft instances launched with Java 22 or newer** (for example, Minecraft **26.x+** which uses Java 25 by default, or **1.20.5–1.21.x** when configured with a Java 22–25 runtime). Older Minecraft versions running on Java 8 / 17 / 21 remain fully supported by OxideMC Launcher and automatically fall back to JVM-only OxideBoost optimizations without syncing the Rust mod.
+  - Keeps the Minecraft JVM + Fabric/Quilt Mixin layer intact so **100% of Java mods remain compatible**, while progressively offloading CPU-heavy math and rendering bottlenecks to `liboxidemc_native` (`--enable-native-access=ALL-UNNAMED -Doxidemc.native.lib=...`) via self-verifying ASM bytecode Mixins (`OxideMixinPlugin`) with live F3 HUD telemetry (`OxideDebugHudMixin`) and render-thread priority governance (`OxideThreadGovernor`).
+  - **Native Rust ABI v5 Acceleration Kernels**:
+    - **Lock-Free Seqlock 3D Amanatides–Woo Voxel DDA World Occlusion (`WorldOcclusionGrid`)**: Direct-mapped 16×8×16 chunk-section opacity ring buffer with zero render-thread locks (`Linker.Option.critical(false)`), culling hidden entities, block entities, and distant/occluded particles behind walls without micro-stutters.
+    - **Fused 40-Octave `BlendedNoise` (`oxidemc_blended_noise_sample`), Dual-Perlin `NormalNoise`, Multi-Octave `PerlinNoise` & 2D `PerlinSimplexNoise`**: IEEE-754 seed-exact terrain/biome noise acceleration in single lock-free `critical(false)` Rust calls — dramatically cutting chunk-generation CPU load during fast Creative flight and world exploration.
+    - **Bit-Exact Voronoi `BiomeManager` Zoom (`oxidemc_biome_voronoi_corner`)**: Unrolled 8-corner LCG Voronoi search in Rust (auto-yields if Lithium is loaded).
+    - **Zero-Copy `SimpleBitStorage.unpack(int[])` (`oxidemc_unpack_bitstorage_u32`)**: Const-generic monomorphized SIMD loops via `Linker.Option.critical(true)` heap pinning.
+    - **Zero-Alloc Bitmask 3D Greedy Meshing (`oxidemc_greedy_mesh_section`)**, **Gribb–Hartmann Frustum & Spherical Fog Culling (`oxidemc_cull_sections_sphere_frustum`)**, and **3D Morton Z-Order Hashing (`oxidemc_morton3d_encode`)**.
+    - **Built-in Live CPU Self-Benchmark**: click **Run CPU Benchmark** in Settings to measure Greedy Meshing, Frustum+Fog, 3D DDA, BitStorage, Perlin, Blended40, and Voronoi throughput directly on your CPU.
 - **World Manager, Instance Duplication & Automatic Crash Analyzer**:
   - Dedicated **Worlds** tab per instance (disk size, 1-click single-world ZIP backup, 1-click backup restore, safe delete) + 1-click **Duplicate Instance**.
   - **Automatic Crash Diagnosis (`oxidemc-core::crash`)**: detects Java version mismatches (e.g. class file version `69.0` → Java 25), `OutOfMemoryError`, missing Fabric mod dependencies, Mixin conflicts, and OpenGL/GLFW driver issues directly in Console.
@@ -84,14 +85,17 @@ OxideMC/
     │       ├── hardware.rs           # CPU threads, RAM, NVIDIA/AMD/Intel GPU, GameMode detection
     │       ├── profile.rs            # Java 25 Compact Headers, AOT Cache, ZGC/G1GC, PotatoPc & FFM bridge
     │       └── engine.rs             # Zero-gameplay-impact Ultra-FPS mod stack & config tuner
-    ├── oxidemc-native/               # Rust cdylib (C ABI for Java 25 FFM) — incremental Rust-in-MC engine
+    ├── oxidemc-native/               # Rust cdylib (ABI v5 for Java 22+ FFM) — incremental Rust-in-MC engine
     │   ├── bridge/OxideNativeBridge.java
     │   └── src/
+    │       ├── biome.rs              # Bit-exact Voronoi BiomeManager zoom kernel
     │       ├── frustum.rs            # Gribb–Hartmann Frustum & P-Vertex batch AABB culling
-    │       ├── greedy_mesh.rs        # 3D Greedy Chunk Meshing (60%–99% quad reduction)
-    │       ├── occlusion.rs          # Amanatides–Woo 3D Voxel DDA on 512B L1 bitset
+    │       ├── greedy_mesh.rs        # Zero-alloc 3D Greedy Chunk Meshing (60%–99% quad reduction)
     │       ├── morton.rs             # 3D Morton Z-Order cache-coherent spatial hashing
-    │       └── ffi.rs                # Safe `extern "C"` exports for Java 25 FFM Linker
+    │       ├── noise.rs              # Seed-exact Perlin, Normal, 40-oct Blended & PerlinSimplex noise
+    │       ├── occlusion.rs          # Lock-free Seqlock Amanatides–Woo 3D Voxel DDA world grid
+    │       ├── palette.rs            # Monomorphized SIMD SimpleBitStorage pack/unpack
+    │       └── ffi.rs                # Safe `extern "C"` ABI v5 exports for Java 22+ FFM Linker
     ├── oxidemc-script/               # Pure-Rust Rhai Automation Engine
     │   └── src/
     │       ├── engine.rs             # Sandboxed Rhai runtime & `mc.*` API
@@ -101,7 +105,8 @@ OxideMC/
         └── src/
             ├── main.rs               # Entry point
             ├── app.rs                # Elm architecture (State, Message, Update, Subscription)
-            ├── theme.rs              # Dark Slate + Emerald / Light palette
+            ├── icons.rs              # Minimalist monochrome hairline SVG navigation icons
+            ├── theme.rs              # Obsidian Graphite / Porcelain Neutral custom iced theme
             └── views/                # sidebar, instances, modrinth, automation, accounts, console, settings
 ```
 

@@ -1,51 +1,62 @@
 use crate::app::{InstanceSubTab, Message, OxideApp};
 use crate::theme::{
-    Palette, card_style, danger_button, input_style, primary_button, secondary_button, subtle_box,
+    Palette, card_style, danger_button, ghost_button, ghost_danger_button, input_style,
+    instance_item_button, primary_button, secondary_button, segmented_bar, segmented_tab_button,
+    subtle_box,
 };
 use crate::views::{divider, format_bytes, neutral_tag, pill};
 use iced::widget::{
     button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
 };
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Background, Border, Color, Element, Length};
 use oxidemc_core::instance::ModLoader;
+use oxidemc_core::java::required_java_major;
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let i18n = app.i18n();
-    let header = row![
-        column![
-            text("Instances").size(22).color(p.text),
-            text(i18n.t(
-                "Manage Minecraft instances, mods, worlds, backups, and JVM tuning. Drag & drop .mrpack, .jar, or .zip anytime.",
-                "Quản lý phiên bản Minecraft, mod, thế giới, sao lưu và JVM. Kéo-thả tệp .mrpack, .jar hoặc .zip trực tiếp vào cửa sổ."
-            ))
-            .size(12)
-            .color(p.text_muted),
-        ]
-        .spacing(2)
-        .width(Length::Fill),
-        button(
+    let create_toggle_btn = {
+        let base = button(
             text(if app.show_create_form {
                 i18n.t("Close", "Đóng")
             } else {
                 i18n.t("+ New Instance", "+ Tạo Instance")
             })
-            .size(13)
+            .size(13),
         )
-        .padding([8, 14])
-        .style(primary_button(p))
-        .on_press(Message::ToggleCreateForm),
+        .padding([9, 16])
+        .on_press(Message::ToggleCreateForm);
+        if app.show_create_form {
+            base.style(secondary_button(p))
+        } else {
+            base.style(primary_button(p))
+        }
+    };
+
+    let header = row![
+        column![
+            text("Instances").size(22).color(p.text),
+            text(i18n.t(
+                "Manage Minecraft profiles, mods, worlds, and JVM tuning. Drag & drop .mrpack, .jar, or .zip anytime.",
+                "Quản lý phiên bản Minecraft, mod, thế giới và JVM. Kéo-thả .mrpack, .jar hoặc .zip trực tiếp vào cửa sổ."
+            ))
+            .size(12)
+            .color(p.text_muted),
+        ]
+        .spacing(3)
+        .width(Length::Fill),
+        create_toggle_btn,
     ]
     .align_y(Alignment::Center)
     .spacing(12);
 
-    let mut page = column![header].spacing(14).height(Length::Fill);
+    let mut page = column![header].spacing(16).height(Length::Fill);
 
     if app.show_create_form {
         page = page.push(create_instance_card(app, p));
     }
 
-    // Left: Instances List with quick search
-    let mut left_list = column![].spacing(8).width(Length::Fill);
+    // Left: Instances List with quick filter
+    let mut left_list = column![].spacing(6).width(Length::Fill);
     let inst_needle = app.instance_search.to_ascii_lowercase();
     let filtered_instances: Vec<_> = app
         .instances
@@ -67,16 +78,20 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             container(
                 column![
                     text(i18n.t("No Instances yet", "Chưa có Instance nào"))
-                        .size(15)
+                        .size(14)
                         .color(p.text),
                     text(i18n.t(
-                        "Click '+ New Instance' above or install a Modpack from Modrinth.",
-                        "Bấm '+ Tạo Instance' hoặc tải Modpack từ Modrinth Store."
+                        "Create your first profile or install a Modpack from Modrinth.",
+                        "Tạo profile đầu tiên hoặc tải nhanh một Modpack từ Modrinth."
                     ))
                     .size(12)
                     .color(p.text_muted),
+                    button(text(i18n.t("+ New Instance", "+ Tạo Instance")).size(12))
+                        .padding([7, 12])
+                        .style(primary_button(p))
+                        .on_press(Message::ToggleCreateForm),
                 ]
-                .spacing(6),
+                .spacing(8),
             )
             .padding(16)
             .width(Length::Fill)
@@ -89,7 +104,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     .size(12)
                     .color(p.text_muted),
             )
-            .padding(12)
+            .padding(14)
             .width(Length::Fill)
             .style(subtle_box(p)),
         );
@@ -102,47 +117,65 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 .map(|r| r.instance_id == inst.id)
                 .unwrap_or(false);
 
-            let card_row = column![
-                row![
-                    text(&inst.name).size(15).color(p.text).width(Length::Fill),
-                    if is_running {
-                        pill(i18n.t("Running", "Đang chạy"), p.accent, p.on_accent)
+            let active_rail = container("")
+                .width(Length::Fixed(3.0))
+                .height(Length::Fixed(34.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(if is_running || selected {
+                        p.accent
                     } else {
-                        neutral_tag(inst.loader.display_name(), p)
-                    }
-                ]
-                .align_y(Alignment::Center)
-                .spacing(6),
-                row![
-                    text(format!("MC {}", inst.mc_version))
-                        .size(12)
-                        .color(p.text_muted),
-                    text("•").size(12).color(p.text_muted),
-                    text(format!("{} mods", inst.tracked_files.len()))
-                        .size(12)
-                        .color(p.text_muted),
-                    text("•").size(12).color(p.text_muted),
-                    text(format!(
-                        "{} {}",
-                        inst.total_playtime_secs / 60,
-                        i18n.t("min", "phút")
-                    ))
-                    .size(12)
-                    .color(p.text_muted),
-                ]
-                .spacing(6),
-            ]
-            .spacing(6);
+                        Color::TRANSPARENT
+                    })),
+                    border: Border {
+                        radius: 2.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
 
-            let base_btn = button(card_row)
+            let card_row = row![
+                active_rail,
+                column![
+                    row![
+                        text(&inst.name).size(14).color(p.text).width(Length::Fill),
+                        if is_running {
+                            pill(i18n.t("LIVE", "CHẠY"), p.accent_soft, p.accent)
+                        } else {
+                            neutral_tag(inst.loader.display_name(), p)
+                        }
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(6),
+                    row![
+                        text(format!("MC {}", inst.mc_version))
+                            .size(11)
+                            .color(p.text_muted),
+                        text("·").size(11).color(p.text_muted),
+                        text(format!("{} mods", inst.tracked_files.len()))
+                            .size(11)
+                            .color(p.text_muted),
+                        text("·").size(11).color(p.text_muted),
+                        text(format!(
+                            "{} {}",
+                            inst.total_playtime_secs / 60,
+                            i18n.t("min", "phút")
+                        ))
+                        .size(11)
+                        .color(p.text_muted),
+                    ]
+                    .spacing(5),
+                ]
+                .spacing(5)
+                .width(Length::Fill),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+
+            let btn = button(card_row)
                 .width(Length::Fill)
-                .padding(12)
+                .padding([10, 11])
+                .style(instance_item_button(p, selected))
                 .on_press(Message::SelectInstance(inst.id.clone()));
-            let btn = if selected {
-                base_btn.style(crate::theme::nav_button(p, true))
-            } else {
-                base_btn.style(secondary_button(p))
-            };
 
             left_list = left_list.push(btn);
         }
@@ -156,14 +189,14 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             )
             .on_input(Message::InstanceSearchChanged)
             .style(input_style(p))
-            .padding(7)
+            .padding([8, 10])
             .width(Length::Fill),
             scrollable(left_list).height(Length::Fill),
         ]
         .spacing(10)
         .height(Length::Fill),
     )
-    .width(Length::Fixed(300.0))
+    .width(Length::Fixed(288.0))
     .height(Length::Fill)
     .padding(12)
     .style(card_style(p));
@@ -174,24 +207,26 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         container(
             column![
                 text(i18n.t(
-                    "Select an Instance to manage & launch",
+                    "Select an Instance to get started",
                     "Chọn một Instance để quản lý & khởi chạy"
                 ))
                 .size(16)
-                .color(p.text_muted),
+                .color(p.text),
                 text(i18n.t(
-                    "Tip: Choose Oxide (Ultra-FPS) or Fabric to install Sodium, Lithium, and thousands of mods from Modrinth.",
-                    "Mẹo: Hãy chọn Oxide (Ultra-FPS) hoặc Fabric để tải Sodium & hàng nghìn mod cực dễ từ Modrinth."
+                    "Tip: Use Oxide (Ultra-FPS) or Fabric on Minecraft with Java 22+ to unlock the Rust Native FFM Engine.",
+                    "Mẹo: Dùng Oxide (Ultra-FPS) hoặc Fabric với Minecraft chạy Java 22+ để kích hoạt Rust Native FFM Engine."
                 ))
-                .size(13)
+                .size(12)
                 .color(p.text_muted),
             ]
-            .spacing(8),
+            .spacing(8)
+            .align_x(Alignment::Center),
         )
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
+        .padding(24)
         .style(card_style(p))
         .into()
     };
@@ -248,7 +283,7 @@ fn create_instance_card<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Messag
         Some(app.new_inst_mc_version.clone()),
         Message::NewInstVersionSelected,
     )
-    .width(Length::Fixed(140.0));
+    .width(Length::Fixed(130.0));
 
     let loader_ver_widget: Element<'a, Message> = if app.new_inst_loader == ModLoader::Vanilla {
         text(i18n.t("No loader needed", "Không cần Loader"))
@@ -256,7 +291,7 @@ fn create_instance_card<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Messag
             .color(p.text_muted)
             .into()
     } else if app.available_loader_versions.is_empty() {
-        text(i18n.t("Loading loader versions...", "Đang tải bản loader..."))
+        text(i18n.t("Loading versions...", "Đang tải loader..."))
             .size(12)
             .color(p.text_muted)
             .into()
@@ -272,21 +307,21 @@ fn create_instance_card<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Messag
 
     container(
         column![
-            text(i18n.t("Create New Minecraft Instance", "Tạo Instance Minecraft mới"))
-                .size(16)
+            text(i18n.t("Create New Instance", "Tạo Instance mới"))
+                .size(15)
                 .color(p.text),
             row![
                 text_input(
                     i18n.t(
-                        "Instance Name (e.g. Survival Fabric 26.3)",
-                        "Tên Instance (VD: Survival Fabric 26.3)"
+                        "Instance name (e.g. Survival 26.3)",
+                        "Tên Instance (VD: Survival 26.3)"
                     ),
                     &app.new_inst_name
                 )
                 .on_input(Message::NewInstNameChanged)
                 .on_submit(Message::CreateInstanceSubmit)
                 .style(input_style(p))
-                .padding(10)
+                .padding([9, 11])
                 .width(Length::Fill),
                 version_picker,
                 loader_picker,
@@ -296,11 +331,11 @@ fn create_instance_card<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Messag
             .align_y(Alignment::Center),
             row![
                 toggler(app.show_snapshots)
-                    .label(i18n.t("Show Snapshot versions", "Hiện phiên bản Snapshot"))
+                    .label(i18n.t("Show Snapshots", "Hiện bản Snapshot"))
                     .on_toggle(Message::ToggleShowSnapshots),
                 container("").width(Length::Fill),
-                button(text(i18n.t("Create Instance", "Tạo Instance")).size(14))
-                    .padding([8, 20])
+                button(text(i18n.t("Create Instance", "Tạo Instance")).size(13))
+                    .padding([8, 18])
                     .style(primary_button(p))
                     .on_press(Message::CreateInstanceSubmit),
             ]
@@ -310,17 +345,17 @@ fn create_instance_card<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Messag
             row![
                 text_input(
                     i18n.t(
-                        "Or import a local .mrpack path (or drag & drop .mrpack into this window)...",
-                        "Hoặc nhập tệp .mrpack cục bộ (hoặc kéo-thả file .mrpack vào cửa sổ)..."
+                        "Or import a local .mrpack path (or drag & drop .mrpack anywhere)...",
+                        "Hoặc nhập đường dẫn .mrpack cục bộ (hoặc kéo-thả .mrpack vào cửa sổ)..."
                     ),
                     &app.mrpack_import_path
                 )
                 .on_input(Message::ImportMrpackPathChanged)
                 .on_submit(Message::ImportLocalMrpackSubmit)
                 .style(input_style(p))
-                .padding(8)
+                .padding([8, 10])
                 .width(Length::Fill),
-                button(text(i18n.t("Import .mrpack", "Nhập .mrpack")).size(13))
+                button(text(i18n.t("Import .mrpack", "Nhập .mrpack")).size(12))
                     .padding([8, 14])
                     .style(secondary_button(p))
                     .on_press(Message::ImportLocalMrpackSubmit),
@@ -348,6 +383,29 @@ fn instance_detail_panel<'a>(
         .map(|r| r.instance_id == inst.id)
         .unwrap_or(false);
 
+    let req_java = required_java_major(&inst.mc_version, None);
+    let supports_rust_loader = matches!(
+        inst.loader,
+        ModLoader::Oxide | ModLoader::Fabric | ModLoader::Quilt
+    );
+    let rust_tag: Element<'a, Message> = if supports_rust_loader && req_java >= 22 {
+        pill(
+            i18n.t("Rust FFM Ready (Java 22+)", "Hỗ trợ Mod Rust (Java 22+)"),
+            p.accent_soft,
+            p.accent,
+        )
+    } else if supports_rust_loader {
+        neutral_tag(
+            format!(
+                "{} (Java {req_java} < 22)",
+                i18n.t("JVM Only", "Chỉ tối ưu JVM")
+            ),
+            p,
+        )
+    } else {
+        neutral_tag(format!("Java {req_java}"), p)
+    };
+
     let play_btn = if is_this_running {
         button(text(i18n.t("Stop Game", "Dừng game")).size(14))
             .padding([10, 22])
@@ -359,7 +417,7 @@ fn instance_detail_panel<'a>(
             .style(secondary_button(p))
     } else {
         button(text(i18n.t("Launch", "Khởi chạy")).size(14))
-            .padding([10, 24])
+            .padding([10, 26])
             .style(primary_button(p))
             .on_press(Message::LaunchInstance(inst.id.clone()))
     };
@@ -367,7 +425,7 @@ fn instance_detail_panel<'a>(
     let hero = row![
         column![
             row![
-                text(&inst.name).size(20).color(p.text),
+                text(&inst.name).size(21).color(p.text),
                 neutral_tag(format!("MC {}", inst.mc_version), p),
                 neutral_tag(
                     format!(
@@ -380,30 +438,47 @@ fn instance_detail_panel<'a>(
                     ),
                     p
                 ),
+                rust_tag,
             ]
             .spacing(8)
             .align_y(Alignment::Center),
             text(format!(
-                "ID: {} • {}: {} {}",
-                inst.id,
+                "{}: {} {}  ·  RAM: {}–{} MB",
                 i18n.t("Playtime", "Đã chơi"),
                 inst.total_playtime_secs / 60,
-                i18n.t("min", "phút")
+                i18n.t("min", "phút"),
+                app.edit_inst_min_ram,
+                app.edit_inst_max_ram,
             ))
             .size(12)
             .color(p.text_muted),
         ]
-        .spacing(4)
+        .spacing(5)
         .width(Length::Fill),
+        button(
+            text(if app.show_edit_instance {
+                i18n.t("Hide Edit", "Ẩn sửa")
+            } else {
+                i18n.t("Edit", "Sửa")
+            })
+            .size(12)
+        )
+        .padding([8, 12])
+        .style(ghost_button(p))
+        .on_press(Message::ToggleEditInstance),
+        button(text(i18n.t("Folder", "Thư mục")).size(12))
+            .padding([8, 12])
+            .style(ghost_button(p))
+            .on_press(Message::OpenInstanceFolder(inst.id.clone())),
         play_btn,
     ]
     .align_y(Alignment::Center)
-    .spacing(12);
+    .spacing(8);
 
-    let confirm_del = app.confirm_delete_instance.as_deref() == Some(inst.id.as_str());
-    let mut quick_actions = row![
+    // Tidy 2-tier action toolbar (never overflows narrow widths)
+    let primary_actions = row![
         button(text(i18n.t("Add Mods", "Thêm Mod")).size(12))
-            .padding([7, 11])
+            .padding([7, 12])
             .style(secondary_button(p))
             .on_press(Message::JumpToModrinthForInstance),
         button(
@@ -414,7 +489,7 @@ fn instance_detail_panel<'a>(
             })
             .size(12)
         )
-        .padding([7, 11])
+        .padding([7, 12])
         .style(secondary_button(p))
         .on_press(Message::ApplyOxideBoostStack(inst.id.clone())),
         button(
@@ -425,74 +500,58 @@ fn instance_detail_panel<'a>(
             })
             .size(12)
         )
-        .padding([7, 11])
+        .padding([7, 12])
         .style(secondary_button(p))
         .on_press(Message::UpdateInstanceMods(inst.id.clone())),
         button(
             text(if app.busy_repair {
                 i18n.t("Verifying...", "Đang kiểm tra...")
             } else {
-                i18n.t("Verify / Repair", "Kiểm tra / Sửa tệp")
+                i18n.t("Verify / Repair", "Kiểm tra / Sửa")
             })
             .size(12)
         )
-        .padding([7, 11])
+        .padding([7, 12])
         .style(secondary_button(p))
         .on_press(Message::RepairInstance(inst.id.clone())),
+        container("").width(Length::Fill),
         button(text(i18n.t("Backup", "Sao lưu")).size(12))
             .padding([7, 11])
-            .style(secondary_button(p))
+            .style(ghost_button(p))
             .on_press(Message::BackupInstanceWorlds(inst.id.clone())),
         button(text(i18n.t("Export", "Xuất .mrpack")).size(12))
             .padding([7, 11])
-            .style(secondary_button(p))
+            .style(ghost_button(p))
             .on_press(Message::ExportInstanceMrpack(inst.id.clone())),
         button(text(i18n.t("Duplicate", "Nhân bản")).size(12))
             .padding([7, 11])
-            .style(secondary_button(p))
+            .style(ghost_button(p))
             .on_press(Message::DuplicateInstance(inst.id.clone())),
-        button(
-            text(if app.show_edit_instance {
-                i18n.t("Hide Edit", "Ẩn sửa")
-            } else {
-                i18n.t("Edit", "Sửa")
-            })
-            .size(12)
-        )
-        .padding([7, 11])
-        .style(secondary_button(p))
-        .on_press(Message::ToggleEditInstance),
-        button(text(i18n.t("Folder", "Thư mục")).size(12))
-            .padding([7, 11])
-            .style(secondary_button(p))
-            .on_press(Message::OpenInstanceFolder(inst.id.clone())),
-        container("").width(Length::Fill),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
 
-    if confirm_del {
-        quick_actions = quick_actions
-            .push(
-                button(text(i18n.t("Confirm Delete", "Xác nhận xóa")).size(12))
-                    .padding([7, 11])
-                    .style(danger_button(p))
-                    .on_press(Message::DeleteInstance(inst.id.clone())),
-            )
-            .push(
-                button(text(i18n.t("Cancel", "Hủy")).size(12))
-                    .padding([7, 11])
-                    .style(secondary_button(p))
-                    .on_press(Message::CancelDeleteInstance),
-            );
-    } else {
-        quick_actions = quick_actions.push(
-            button(text(i18n.t("Delete", "Xóa")).size(12))
-                .padding([7, 11])
+    let confirm_del = app.confirm_delete_instance.as_deref() == Some(inst.id.as_str());
+    let delete_strip: Element<'a, Message> = if confirm_del {
+        row![
+            button(text(i18n.t("Confirm Delete", "Xác nhận xóa")).size(12))
+                .padding([6, 12])
                 .style(danger_button(p))
-                .on_press(Message::RequestDeleteInstance(inst.id.clone())),
-        );
-    }
+                .on_press(Message::DeleteInstance(inst.id.clone())),
+            button(text(i18n.t("Cancel", "Hủy")).size(12))
+                .padding([6, 11])
+                .style(secondary_button(p))
+                .on_press(Message::CancelDeleteInstance),
+        ]
+        .spacing(6)
+        .into()
+    } else {
+        button(text(i18n.t("Delete", "Xóa")).size(12))
+            .padding([6, 11])
+            .style(ghost_danger_button(p))
+            .on_press(Message::RequestDeleteInstance(inst.id.clone()))
+            .into()
+    };
 
     // Optional Edit Instance Profile panel
     let edit_panel: Option<Element<'a, Message>> = if app.show_edit_instance {
@@ -500,35 +559,40 @@ fn instance_detail_panel<'a>(
         Some(
             container(
                 column![
-                    text(i18n.t("Edit Instance Profile", "Chỉnh sửa thông tin Instance"))
-                        .size(14)
-                        .color(p.accent),
+                    row![
+                        text(i18n.t("Edit Instance Profile", "Chỉnh sửa thông tin Instance"))
+                            .size(13)
+                            .color(p.text)
+                            .width(Length::Fill),
+                        delete_strip,
+                    ]
+                    .align_y(Alignment::Center),
                     row![
                         text_input(i18n.t("Instance name", "Tên Instance"), &app.edit_inst_name)
                             .on_input(Message::EditInstNameChanged)
                             .style(input_style(p))
-                            .padding(7)
+                            .padding([7, 10])
                             .width(Length::Fill),
                         pick_list(
                             mc_versions,
                             Some(app.edit_inst_mc_version.clone()),
                             Message::EditInstVersionSelected
                         )
-                        .width(Length::Fixed(130.0)),
+                        .width(Length::Fixed(125.0)),
                         pick_list(
                             ModLoader::SUPPORTED,
                             Some(app.edit_inst_loader),
                             Message::EditInstLoaderSelected
                         )
-                        .width(Length::Fixed(150.0)),
+                        .width(Length::Fixed(145.0)),
                         text_input(
-                            i18n.t("Loader ver (auto)", "Bản loader (tự động)"),
+                            i18n.t("Loader ver (auto)", "Loader (tự động)"),
                             &app.edit_inst_loader_version
                         )
                         .on_input(Message::EditInstLoaderVerChanged)
                         .style(input_style(p))
-                        .padding(7)
-                        .width(Length::Fixed(130.0)),
+                        .padding([7, 10])
+                        .width(Length::Fixed(125.0)),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -536,17 +600,17 @@ fn instance_detail_panel<'a>(
                         text(i18n.t("Resolution:", "Độ phân giải:"))
                             .size(12)
                             .color(p.text_muted),
-                        text_input("Width (e.g. 1280)", &app.edit_inst_width)
+                        text_input("1280", &app.edit_inst_width)
                             .on_input(Message::EditInstWidthChanged)
                             .style(input_style(p))
-                            .padding(6)
-                            .width(Length::Fixed(120.0)),
+                            .padding([6, 8])
+                            .width(Length::Fixed(96.0)),
                         text("×").size(12).color(p.text_muted),
-                        text_input("Height (e.g. 720)", &app.edit_inst_height)
+                        text_input("720", &app.edit_inst_height)
                             .on_input(Message::EditInstHeightChanged)
                             .style(input_style(p))
-                            .padding(6)
-                            .width(Length::Fixed(120.0)),
+                            .padding([6, 8])
+                            .width(Length::Fixed(96.0)),
                         toggler(app.edit_inst_fullscreen)
                             .label(i18n.t("Fullscreen", "Toàn màn hình"))
                             .on_toggle(Message::EditInstFullscreenToggled),
@@ -557,14 +621,14 @@ fn instance_detail_panel<'a>(
                     row![
                         text_input(
                             i18n.t(
-                                "Per-instance Java path (optional, overrides global Java)...",
-                                "Đường dẫn Java riêng cho Instance (tùy chọn)..."
+                                "Per-instance Java path (optional; Java 22+ enables Rust FFM mod)...",
+                                "Đường dẫn Java riêng (tùy chọn; Java 22+ sẽ bật Mod Rust FFM)..."
                             ),
                             &app.edit_inst_java_path
                         )
                         .on_input(Message::EditInstJavaPathChanged)
                         .style(input_style(p))
-                        .padding(7)
+                        .padding([7, 10])
                         .width(Length::Fill),
                         button(text(i18n.t("Save Profile", "Lưu thông tin")).size(12))
                             .padding([7, 14])
@@ -574,9 +638,9 @@ fn instance_detail_panel<'a>(
                     .spacing(8)
                     .align_y(Alignment::Center),
                 ]
-                .spacing(8),
+                .spacing(9),
             )
-            .padding(12)
+            .padding(14)
             .width(Length::Fill)
             .style(subtle_box(p))
             .into(),
@@ -585,75 +649,112 @@ fn instance_detail_panel<'a>(
         None
     };
 
-    // RAM, JVM & OxideBoost Runtime quick config
-    let jvm_box = container(
-        column![
+    // Compact collapsible OxideBoost + RAM/JVM card
+    let mut jvm_col = column![
+        row![
             toggler(inst.oxide_boost)
                 .label(i18n.t(
-                    "Enable OxideBoost Runtime (Java 25 Compact Headers + AOT Cache + ZGC + GPU Threading — zero gameplay changes)",
-                    "Bật OxideBoost Runtime (Java 25 Compact Headers + AOT Cache + ZGC + GPU Threading — không ảnh hưởng gameplay)"
+                    "OxideBoost Runtime (Java 22+ Rust FFM · Compact Headers · GPU Threading)",
+                    "OxideBoost Runtime (Mod Rust cho Java 22+ · Compact Headers · GPU Threading)"
                 ))
                 .on_toggle(Message::ToggleInstanceOxideBoost),
-            row![
-                text(format!(
-                    "{}: {} MB",
-                    i18n.t("Min RAM", "RAM tối thiểu"),
-                    app.edit_inst_min_ram
-                ))
+            container("").width(Length::Fill),
+            button(
+                text(if app.show_jvm_config {
+                    i18n.t("Hide RAM / JVM", "Ẩn RAM / JVM")
+                } else {
+                    i18n.t("RAM / JVM", "Cấu hình RAM / JVM")
+                })
                 .size(12)
-                .color(p.text),
-                slider(512..=8192, app.edit_inst_min_ram, Message::InstanceRamMinChanged)
+            )
+            .padding([5, 11])
+            .style(secondary_button(p))
+            .on_press(Message::ToggleJvmConfig),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(10);
+
+    if app.show_jvm_config {
+        jvm_col = jvm_col
+            .push(divider(p))
+            .push(
+                row![
+                    text(format!(
+                        "{}: {} MB",
+                        i18n.t("Min RAM", "RAM tối thiểu"),
+                        app.edit_inst_min_ram
+                    ))
+                    .size(12)
+                    .color(p.text_secondary),
+                    slider(
+                        512..=8192,
+                        app.edit_inst_min_ram,
+                        Message::InstanceRamMinChanged
+                    )
                     .step(256u32)
                     .width(Length::Fill),
-                text(format!(
-                    "{}: {} MB",
-                    i18n.t("Max RAM", "RAM tối đa"),
-                    app.edit_inst_max_ram
-                ))
-                .size(12)
-                .color(p.text),
-                slider(1024..=16384, app.edit_inst_max_ram, Message::InstanceRamMaxChanged)
+                    text(format!(
+                        "{}: {} MB",
+                        i18n.t("Max RAM", "RAM tối đa"),
+                        app.edit_inst_max_ram
+                    ))
+                    .size(12)
+                    .color(p.text_secondary),
+                    slider(
+                        1024..=16384,
+                        app.edit_inst_max_ram,
+                        Message::InstanceRamMaxChanged
+                    )
                     .step(512u32)
                     .width(Length::Fill),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            row![
-                text_input("JVM Arguments...", &app.edit_inst_jvm_args)
-                    .on_input(Message::InstanceJvmArgsChanged)
-                    .style(input_style(p))
-                    .padding(8)
-                    .width(Length::Fill),
-                button(text(i18n.t("Save RAM / JVM", "Lưu RAM/JVM")).size(12))
-                    .padding([8, 14])
-                    .style(secondary_button(p))
-                    .on_press(Message::SaveInstanceSettings),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(8),
-    )
-    .padding(12)
-    .width(Length::Fill)
-    .style(subtle_box(p));
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .push(
+                row![
+                    text_input("JVM Arguments...", &app.edit_inst_jvm_args)
+                        .on_input(Message::InstanceJvmArgsChanged)
+                        .style(input_style(p))
+                        .padding([8, 10])
+                        .width(Length::Fill),
+                    button(text(i18n.t("Save RAM / JVM", "Lưu RAM / JVM")).size(12))
+                        .padding([8, 14])
+                        .style(primary_button(p))
+                        .on_press(Message::SaveInstanceSettings),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+    }
 
-    // Installed Content & Worlds Tabs
+    let jvm_box = container(jvm_col)
+        .padding([10, 14])
+        .width(Length::Fill)
+        .style(subtle_box(p));
+
+    // Segmented Installed Content & Worlds Tabs
+    let segmented_tabs = container(
+        row![
+            sub_tab_btn(app, InstanceSubTab::Mods, "Mods", p),
+            sub_tab_btn(app, InstanceSubTab::Shaders, "Shaders", p),
+            sub_tab_btn(app, InstanceSubTab::ResourcePacks, "Resource Packs", p),
+            sub_tab_btn(app, InstanceSubTab::Worlds, i18n.t("Worlds", "Thế giới"), p),
+        ]
+        .spacing(4),
+    )
+    .padding(3)
+    .style(segmented_bar(p));
+
     let content_tabs = row![
-        sub_tab_btn(app, InstanceSubTab::Mods, "Mods", p),
-        sub_tab_btn(app, InstanceSubTab::Shaders, "Shaders", p),
-        sub_tab_btn(app, InstanceSubTab::ResourcePacks, "Resource Packs", p),
-        sub_tab_btn(
-            app,
-            InstanceSubTab::Worlds,
-            i18n.t("Worlds", "Thế giới (Worlds)"),
-            p
-        ),
+        segmented_tabs,
         container("").width(Length::Fill),
         if app.instance_sub_tab == InstanceSubTab::Worlds {
             Element::from(
                 text(format!(
-                    "{} {} • {} {}",
+                    "{} {} · {} {}",
                     app.instance_worlds.len(),
                     i18n.t("worlds", "thế giới"),
                     app.instance_backups.len(),
@@ -670,12 +771,12 @@ fn instance_detail_panel<'a>(
                 )
                 .on_input(Message::ModFilterChanged)
                 .style(input_style(p))
-                .padding([5, 10])
+                .padding([6, 10])
                 .width(Length::Fixed(220.0)),
             )
         },
     ]
-    .spacing(8)
+    .spacing(10)
     .align_y(Alignment::Center);
 
     let mut files_col = column![].spacing(6).width(Length::Fill);
@@ -690,7 +791,7 @@ fn instance_detail_panel<'a>(
                     .size(13)
                     .color(p.text_muted),
                 )
-                .padding(14)
+                .padding(16)
                 .width(Length::Fill)
                 .style(subtle_box(p)),
             );
@@ -700,7 +801,7 @@ fn instance_detail_panel<'a>(
                     container(
                         row![
                             column![
-                                text(&w.name).size(14).color(p.text),
+                                text(&w.name).size(13).color(p.text),
                                 text(format!(
                                     "{}: {}",
                                     i18n.t("Size", "Dung lượng"),
@@ -712,18 +813,18 @@ fn instance_detail_panel<'a>(
                             .spacing(2)
                             .width(Length::Fill),
                             button(text(i18n.t("Backup", "Sao lưu")).size(12))
-                                .padding([5, 10])
+                                .padding([5, 11])
                                 .style(secondary_button(p))
                                 .on_press(Message::BackupSingleWorld(w.name.clone())),
                             button(text(i18n.t("Delete", "Xóa")).size(12))
-                                .padding([5, 10])
-                                .style(danger_button(p))
+                                .padding([5, 11])
+                                .style(ghost_danger_button(p))
                                 .on_press(Message::DeleteWorld(w.name.clone())),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
                     )
-                    .padding([8, 12])
+                    .padding([9, 13])
                     .width(Length::Fill)
                     .style(subtle_box(p)),
                 );
@@ -733,11 +834,11 @@ fn instance_detail_panel<'a>(
         if !app.instance_backups.is_empty() {
             files_col = files_col.push(divider(p)).push(
                 text(i18n.t(
-                    "Restorable World Backups (.zip):",
-                    "Bản sao lưu (.zip) có thể khôi phục:",
+                    "Restorable World Backups (.zip)",
+                    "Bản sao lưu (.zip) có thể khôi phục",
                 ))
-                .size(13)
-                .color(p.info),
+                .size(12)
+                .color(p.text_secondary),
             );
             for b in &app.instance_backups {
                 files_col = files_col.push(
@@ -759,7 +860,7 @@ fn instance_detail_panel<'a>(
                         .spacing(8)
                         .align_y(Alignment::Center),
                     )
-                    .padding([8, 12])
+                    .padding([9, 13])
                     .width(Length::Fill)
                     .style(subtle_box(p)),
                 );
@@ -785,7 +886,7 @@ fn instance_detail_panel<'a>(
                 .size(13)
                 .color(p.text_muted),
             )
-            .padding(16)
+            .padding(18)
             .width(Length::Fill)
             .style(subtle_box(p)),
         );
@@ -795,7 +896,7 @@ fn instance_detail_panel<'a>(
             let title_text = f
                 .tracked
                 .as_ref()
-                .map(|t| format!("{}  [{}]", t.title, t.version_number))
+                .map(|t| format!("{}  ({})", t.title, t.version_number))
                 .unwrap_or_else(|| f.filename.clone());
             if !needle.is_empty()
                 && !title_text.to_ascii_lowercase().contains(&needle)
@@ -805,15 +906,11 @@ fn instance_detail_panel<'a>(
             }
 
             let status_pill = if f.enabled {
-                pill(
-                    i18n.t("ON", "BẬT"),
-                    Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.2),
-                    p.accent,
-                )
+                pill(i18n.t("ON", "BẬT"), p.accent_soft, p.accent)
             } else {
                 pill(
                     i18n.t("OFF", "TẮT"),
-                    Color::from_rgba(p.warn.r, p.warn.g, p.warn.b, 0.2),
+                    Color::from_rgba(p.warn.r, p.warn.g, p.warn.b, 0.14),
                     p.warn,
                 )
             };
@@ -822,7 +919,7 @@ fn instance_detail_panel<'a>(
                 row![
                     column![
                         text(title_text).size(13).color(p.text),
-                        text(format!("{} • {}", f.filename, format_bytes(f.size_bytes)))
+                        text(format!("{} · {}", f.filename, format_bytes(f.size_bytes)))
                             .size(11)
                             .color(p.text_muted),
                     ]
@@ -842,13 +939,13 @@ fn instance_detail_panel<'a>(
                     .on_press(Message::ToggleContentFile(f.filename.clone())),
                     button(text(i18n.t("Remove", "Xóa")).size(12))
                         .padding([5, 10])
-                        .style(danger_button(p))
+                        .style(ghost_danger_button(p))
                         .on_press(Message::RemoveContentFile(f.filename.clone())),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .padding([8, 12])
+            .padding([9, 13])
             .width(Length::Fill)
             .style(subtle_box(p));
 
@@ -856,11 +953,38 @@ fn instance_detail_panel<'a>(
         }
     }
 
-    let mut detail_col = column![hero, quick_actions]
+    let mut detail_col = column![hero, primary_actions]
         .spacing(12)
         .height(Length::Fill);
     if let Some(ep) = edit_panel {
         detail_col = detail_col.push(ep);
+    } else if confirm_del {
+        detail_col = detail_col.push(
+            container(
+                row![
+                    text(i18n.t(
+                        "Permanently delete this instance and all saves/mods?",
+                        "Xóa vĩnh viễn Instance này cùng toàn bộ map và mod?"
+                    ))
+                    .size(12)
+                    .color(p.danger)
+                    .width(Length::Fill),
+                    button(text(i18n.t("Confirm Delete", "Xác nhận xóa")).size(12))
+                        .padding([6, 12])
+                        .style(danger_button(p))
+                        .on_press(Message::DeleteInstance(inst.id.clone())),
+                    button(text(i18n.t("Cancel", "Hủy")).size(12))
+                        .padding([6, 11])
+                        .style(secondary_button(p))
+                        .on_press(Message::CancelDeleteInstance),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([9, 13])
+            .width(Length::Fill)
+            .style(subtle_box(p)),
+        );
     }
     detail_col = detail_col
         .push(jvm_box)
@@ -869,7 +993,7 @@ fn instance_detail_panel<'a>(
         .push(scrollable(files_col).height(Length::Fill));
 
     container(detail_col)
-        .padding(18)
+        .padding(20)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(card_style(p))
@@ -883,9 +1007,9 @@ fn sub_tab_btn<'a>(
     p: Palette,
 ) -> Element<'a, Message> {
     let active = app.instance_sub_tab == tab;
-    button(text(label).size(13))
+    button(text(label).size(12))
         .padding([6, 12])
-        .style(crate::theme::nav_button(p, active))
+        .style(segmented_tab_button(p, active))
         .on_press(Message::SelectInstanceSubTab(tab))
         .into()
 }

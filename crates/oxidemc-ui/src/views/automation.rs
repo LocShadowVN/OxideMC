@@ -1,8 +1,8 @@
 use crate::app::{Message, OxideApp, VisualActionKind};
 use crate::i18n::Labeled;
 use crate::theme::{
-    Palette, card_style, danger_button, input_style, nav_button, primary_button, secondary_button,
-    subtle_box,
+    Palette, card_style, console_well, ghost_danger_button, input_style, nav_button,
+    primary_button, secondary_button, subtle_box,
 };
 use crate::views::{divider, neutral_tag, pill};
 use iced::widget::{
@@ -181,8 +181,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 .style(primary_button(p))
                 .on_press(Message::RunCurrentScript),
                 button(text(i18n.t("Delete", "Xóa")).size(12))
-                    .padding([8, 12])
-                    .style(danger_button(p))
+                    .padding([7, 12])
+                    .style(ghost_danger_button(p))
                     .on_press(Message::DeleteCurrentScript),
             ]
             .spacing(8)
@@ -277,9 +277,9 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 ]
                 .spacing(6),
             )
-            .padding(10)
+            .padding(12)
             .width(Length::Fill)
-            .style(subtle_box(p));
+            .style(console_well(p));
 
             editor_col = editor_col.push(out_panel);
         }
@@ -520,8 +520,8 @@ fn visual_builder_panel<'a>(
                         .color(p.text)
                         .width(Length::Fill),
                     button(text(i18n.t("Remove", "Xóa")).size(11))
-                        .padding([2, 7])
-                        .style(danger_button(p))
+                        .padding([3, 8])
+                        .style(ghost_danger_button(p))
                         .on_press(Message::RemoveVisualAction(i)),
                 ]
                 .align_y(Alignment::Center)

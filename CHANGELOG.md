@@ -2,6 +2,35 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.8.0] — 2026-12-08
+
+### Added
+- **Expanded Rust-in-Minecraft Engine (`oxidemc-native` ABI v5 + Java 22+ Companion Mod)**:
+  - **Java 22+ Support (Expanded from Java 25-only)**: `oxide-companion.jar` now compiles with `--release 22`, declares `"java": ">=22"`, and auto-syncs for any Oxide/Fabric/Quilt instance running **Java 22+** (e.g. MC 26.x on Java 25, or MC 1.20.5–1.21.x launched with Java 22+). Instances on Java 8/17/21 cleanly stay JVM-only with a clear UI/log indicator.
+  - **Lock-Free Seqlock `WorldOcclusionGrid`**: Replaced `RwLock` with per-slot atomic seqlocks + register-only fast traversal across air/uncached sections, upgrading `oxidemc_world_is_aabb_occluded` and `oxidemc_world_is_point_occluded` to Java 22+ FFM `Linker.Option.critical(false)` with zero render-thread lock contention.
+  - **Fused 40-Octave Rust `BlendedNoise` (`RustBlendedNoiseMixin`)**: Packs all 8 `mainNoise` + 16 `minLimitNoise` + 16 `maxLimitNoise` octaves into one L1-resident Rust handle evaluated in a single `critical(false)` call with 100% seed-exact terrain parity.
+  - **Multi-Octave Rust 2D `PerlinSimplexNoise` (`RustPerlinSimplexNoiseMixin`)**: Accelerates End island, climate, and surface-rule simplex sampling in Rust.
+  - **Bit-Exact Rust Voronoi `BiomeManager` (`RustBiomeVoronoiMixin`)**: Unrolled 8-corner LCG Voronoi biome zoom in Rust (auto-yields to Lithium when loaded).
+  - **Zero-Allocation Greedy Mesh FFI (`greedy_mesh_section_into`)**: Eliminates per-call temporary `Vec` allocation in `oxidemc_greedy_mesh_section`.
+  - Updated live F3 HUD telemetry (`OxideEngine v0.8.0 • Rust ABI v5`) and Settings CPU Benchmark with `Blended40` and `Voronoi` throughput metrics.
+- **Auto-Restart on Application Update (`oxidemc-core::updater`)**:
+  - After SHA-256 verified download and OS installer completion, OxideMC now **automatically relaunches** cleanly without manual user restarts across Linux (`.deb` via `pkexec apt-get` and atomic `.sh` installer avoiding `ETXTBSY`), Windows (Inno Setup `/SILENT /CLOSEAPPLICATIONS` auto-launching the updated binary), and macOS (`.pkg`).
+  - Safeguards against auto-restarting while Minecraft is actively running.
+
+### Changed
+- **Refined, Friendlier Minimalist UI (`oxidemc-ui`)**:
+  - Switched `iced` to a custom Obsidian Graphite (Dark) & Porcelain Neutral (Light) `Theme::custom` palette so every native widget (`toggler`, `slider`, `pick_list`, `progress_bar`, `text_editor`) harmonizes seamlessly without mismatched default blue chrome.
+  - Added strictly monochrome hairline SVG navigation icons (zero colorful/emoji icons), subtle elevation shadows, segmented pill tabs, ghost/ghost-danger buttons replacing harsh solid red button blocks, a non-overflowing 2-tier Instances action toolbar, a collapsible RAM/JVM panel, and clear Java 22+ Rust FFM readiness indicators.
+  - Capped live Console widget rendering to the latest 400 matching lines for snappy UI repaints during heavy modpack logs while preserving full transcript copy & crash analysis.
+
+### Security
+- **External Browser URL Validation**: Validated `Message::OpenUrl` via `validate_external_browser_url` (HTTPS-only, non-private host, no control/whitespace chars) before calling `open::that`.
+- **Hardened Image Cache Downloads**: Pinned icon/avatar fetches to `TRUSTED_IMAGE_HOSTS`, enforced streaming 512 KiB caps (no unbounded response buffering), verified image magic bytes (PNG/JPEG/GIF/WebP/ICO), and wrote cache files atomically.
+- **Hardened Portable Java Archive Extraction**: Enforced `TRUSTED_JAVA_HOSTS`, ZIP symlink rejection, TAR path/device/symlink escape validation, entry-count caps, and `copy_limited` Zip Bomb bounds.
+- **Complete Token Redaction & Atomic Persistence**: Upgraded `redact_sensitive_text` to scrub all occurrences of `--accessToken`, `Bearer`, and JSON token fields; switched `config.toml`, `instance.json`, and `oxide-companion.jar` sync (with symlink rejection) to atomic temp-file + rename writes.
+
+---
+
 ## [0.7.0] — 2026-12-07
 
 ### Added

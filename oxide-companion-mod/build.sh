@@ -12,15 +12,15 @@ mkdir -p "$STUBS_DIR" "$CLASSES_DIR"
 
 # 1. Compile minimal compile-only API stubs (Mixin/ASM/MC parameter types — NEVER packaged into JAR)
 STUB_SOURCES=$(find "$SCRIPT_DIR/compile-stubs" -name '*.java' | sort)
-javac --release 25 -d "$STUBS_DIR" $STUB_SOURCES
+javac --release 22 -d "$STUBS_DIR" $STUB_SOURCES
 
-# 2. Compile Oxide Companion Mod + Rust FFM ABI v3 Bridge + Mixins against stubs
+# 2. Compile Oxide Companion Mod + Rust FFM ABI v5 Bridge + Mixins against stubs (Java 22+ FFM API)
 MOD_SOURCES=$(find "$SCRIPT_DIR/src/main/java" -name '*.java' | sort)
-javac --release 25 -cp "$STUBS_DIR" -d "$CLASSES_DIR" $MOD_SOURCES
+javac --release 22 -cp "$STUBS_DIR" -d "$CLASSES_DIR" $MOD_SOURCES
 
 # 3. Copy Fabric metadata & Mixin config ONLY (never compile-stubs)
 cp "$SCRIPT_DIR/src/main/resources/fabric.mod.json" "$CLASSES_DIR/fabric.mod.json"
 cp "$SCRIPT_DIR/src/main/resources/oxide-companion.mixins.json" "$CLASSES_DIR/oxide-companion.mixins.json"
 
 jar cf "$JAR_PATH" -C "$CLASSES_DIR" .
-echo "Built $JAR_PATH (ABI v4 + Mixins + F3 HUD)"
+echo "Built $JAR_PATH (Java 22+ FFM ABI v5 + Mixins + F3 HUD)"

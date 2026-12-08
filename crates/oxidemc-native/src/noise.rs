@@ -29,6 +29,22 @@ const ROUND_OFF: f64 = 33_554_432.0;
 /// Exact coordinate scaling factor used by Minecraft's `NormalNoise.getValue(x, y, z)`.
 pub const NORMAL_NOISE_INPUT_FACTOR: f64 = 1.018_126_888_217_522_7;
 
+/// Exact IEEE-754 `Math.sqrt(3.0)` and 2D Simplex skew constants matching Mojang `SimplexNoise`.
+const SQRT_3: f64 = 1.732_050_807_568_877_2;
+const F2: f64 = 0.5 * (SQRT_3 - 1.0);
+const G2: f64 = (3.0 - SQRT_3) / 6.0;
+
+#[inline(always)]
+fn clamped_lerp(start: f64, end: f64, delta: f64) -> f64 {
+    if delta < 0.0 {
+        start
+    } else if delta > 1.0 {
+        end
+    } else {
+        lerp(delta, start, end)
+    }
+}
+
 #[inline(always)]
 fn fade(t: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
@@ -264,6 +280,274 @@ impl CompiledPerlinNoise {
     }
 }
 
+/// Exact 2D `SimplexNoise.getValue(double x, double y)` matching Mojang's `SimplexNoise`.
+#[inline]
+pub fn simplex_noise_2d(perm: &[u8; 256], x: f64, y: f64) -> f64 {
+    let s = (x + y) * F2;
+    let i = (x + s).floor() as i32;
+    let j = (y + s).floor() as i32;
+    let t = (i + j) as f64 * G2;
+    let x0 = x - (i as f64 - t);
+    let y0 = y - (j as f64 - t);
+
+    let (i1, j1) = if x0 > y0 { (1, 0) } else { (0, 1) };
+
+    let x1 = x0 - i1 as f64 + G2;
+    let y1 = y0 - j1 as f64 + G2;
+    let x2 = x0 - 1.0 + 2.0 * G2;
+    let y2 = y0 - 1.0 + 2.0 * G2;
+
+    let ii = i & 255;
+    let jj = j & 255;
+    let p = |idx: i32| perm[(idx & 255) as usize] as i32;
+
+    let gi0 = (p(ii + p(jj)) % 12) as usize;
+    let gi1 = (p(ii + i1 + p(jj + j1)) % 12) as usize;
+    let gi2 = (p(ii + 1 + p(jj + 1)) % 12) as usize;
+
+    let corner = |gi: usize, cx: f64, cy: f64| -> f64 {
+        let mut d = 0.5 - cx * cx - cy * cy;
+        if d < 0.0 {
+            0.0
+        } else {
+            d *= d;
+            let g = GRADIENT[gi];
+            d * d * (g[0] * cx + g[1] * cy)
+        }
+    };
+
+    70.0 * (corner(gi0, x0, y0) + corner(gi1, x1, y1) + corner(gi2, x2, y2))
+}
+
+#[derive(Clone)]
+pub struct CompiledSimplexOctave {
+    pub freq: f64,
+    pub value_scale: f64,
+    pub xo: f64,
+    pub yo: f64,
+    pub perm: [u8; 256],
+}
+
+/// Cache-contiguous multi-octave `PerlinSimplexNoise` compiled once and sampled lock-free.
+pub struct CompiledPerlinSimplexNoise {
+    pub octaves: Vec<CompiledSimplexOctave>,
+}
+
+impl CompiledPerlinSimplexNoise {
+    pub fn from_octaves(
+        count: usize,
+        present_mask: &[u8],
+        xos: &[f64],
+        yos: &[f64],
+        perms: &[u8],
+        highest_freq_input: f64,
+        highest_freq_value: f64,
+    ) -> Option<Self> {
+        if count == 0
+            || present_mask.len() < count
+            || xos.len() < count
+            || yos.len() < count
+            || perms.len() < count * 256
+        {
+            return None;
+        }
+        let mut octaves = Vec::with_capacity(count);
+        let mut freq = highest_freq_input;
+        let mut val_factor = highest_freq_value;
+        for i in 0..count {
+            if present_mask[i] != 0 {
+                let mut perm = [0u8; 256];
+                perm.copy_from_slice(&perms[i * 256..(i + 1) * 256]);
+                octaves.push(CompiledSimplexOctave {
+                    freq,
+                    value_scale: val_factor,
+                    xo: xos[i],
+                    yo: yos[i],
+                    perm,
+                });
+            }
+            freq /= 2.0;
+            val_factor *= 2.0;
+        }
+        Some(Self { octaves })
+    }
+
+    /// Exact equivalent of `PerlinSimplexNoise.getValue(double x, double z, boolean useNoiseOffsets)`.
+    #[inline]
+    pub fn sample_2d(&self, x: f64, z: f64, use_offsets: bool) -> f64 {
+        let mut total = 0.0;
+        for oct in &self.octaves {
+            let sx = x * oct.freq + if use_offsets { oct.xo } else { 0.0 };
+            let sz = z * oct.freq + if use_offsets { oct.yo } else { 0.0 };
+            total += simplex_noise_2d(&oct.perm, sx, sz) * oct.value_scale;
+        }
+        total
+    }
+}
+
+#[derive(Clone)]
+struct BlendedOctave {
+    scale: f64,
+    xo: f64,
+    yo: f64,
+    zo: f64,
+    perm: [u8; 256],
+}
+
+#[derive(Clone)]
+struct BlendedLimitPair {
+    scale: f64,
+    min_oct: Option<BlendedOctave>,
+    max_oct: Option<BlendedOctave>,
+}
+
+/// Fused 40-octave Rust implementation of Minecraft's `BlendedNoise.compute(FunctionContext)`.
+///
+/// Packs all 8 `mainNoise` + 16 `minLimitNoise` + 16 `maxLimitNoise` octaves into a single
+/// L1-cache-resident native handle evaluated in one `Linker.Option.critical(false)` call.
+pub struct CompiledBlendedNoise {
+    main_octaves: Vec<BlendedOctave>,
+    limit_pairs: Vec<BlendedLimitPair>,
+    xz_multiplier: f64,
+    y_multiplier: f64,
+    xz_factor: f64,
+    y_factor: f64,
+    smear_scale_multiplier: f64,
+}
+
+impl CompiledBlendedNoise {
+    /// Compile from 40 flattened octave slots ordered as:
+    /// - `[0..8]`   = `mainNoise.getOctaveNoise(0..8)`
+    /// - `[8..24]`  = `minLimitNoise.getOctaveNoise(0..16)`
+    /// - `[24..40]` = `maxLimitNoise.getOctaveNoise(0..16)`
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_flattened(
+        present_mask: &[u8],
+        xos: &[f64],
+        yos: &[f64],
+        zos: &[f64],
+        perms: &[u8],
+        xz_multiplier: f64,
+        y_multiplier: f64,
+        xz_factor: f64,
+        y_factor: f64,
+        smear_scale_multiplier: f64,
+    ) -> Option<Self> {
+        const TOTAL_SLOTS: usize = 40;
+        if present_mask.len() < TOTAL_SLOTS
+            || xos.len() < TOTAL_SLOTS
+            || yos.len() < TOTAL_SLOTS
+            || zos.len() < TOTAL_SLOTS
+            || perms.len() < TOTAL_SLOTS * 256
+            || xz_factor == 0.0
+            || y_factor == 0.0
+        {
+            return None;
+        }
+
+        let load_oct = |slot: usize, scale: f64| -> Option<BlendedOctave> {
+            if present_mask[slot] == 0 {
+                return None;
+            }
+            let mut perm = [0u8; 256];
+            perm.copy_from_slice(&perms[slot * 256..(slot + 1) * 256]);
+            Some(BlendedOctave {
+                scale,
+                xo: xos[slot],
+                yo: yos[slot],
+                zo: zos[slot],
+                perm,
+            })
+        };
+
+        let mut main_octaves = Vec::with_capacity(8);
+        let mut o = 1.0;
+        for p in 0..8 {
+            if let Some(oct) = load_oct(p, o) {
+                main_octaves.push(oct);
+            }
+            o /= 2.0;
+        }
+
+        let mut limit_pairs = Vec::with_capacity(16);
+        let mut o = 1.0;
+        for r in 0..16 {
+            let min_oct = load_oct(8 + r, o);
+            let max_oct = load_oct(24 + r, o);
+            if min_oct.is_some() || max_oct.is_some() {
+                limit_pairs.push(BlendedLimitPair {
+                    scale: o,
+                    min_oct,
+                    max_oct,
+                });
+            }
+            o /= 2.0;
+        }
+
+        Some(Self {
+            main_octaves,
+            limit_pairs,
+            xz_multiplier,
+            y_multiplier,
+            xz_factor,
+            y_factor,
+            smear_scale_multiplier,
+        })
+    }
+
+    /// Exact equivalent of `BlendedNoise.compute(DensityFunction.FunctionContext)`.
+    #[inline]
+    pub fn sample(&self, block_x: i32, block_y: i32, block_z: i32) -> f64 {
+        let d = (block_x as f64) * self.xz_multiplier;
+        let e = (block_y as f64) * self.y_multiplier;
+        let f = (block_z as f64) * self.xz_multiplier;
+        let g = d / self.xz_factor;
+        let h = e / self.y_factor;
+        let i = f / self.xz_factor;
+        let j = self.y_multiplier * self.smear_scale_multiplier;
+        let k = j / self.y_factor;
+
+        let mut n = 0.0;
+        for oct in &self.main_octaves {
+            let o = oct.scale;
+            n += improved_noise_sample(
+                &oct.perm,
+                oct.xo,
+                oct.yo,
+                oct.zo,
+                wrap_coord(g * o),
+                wrap_coord(h * o),
+                wrap_coord(i * o),
+                k * o,
+                h * o,
+            ) / o;
+        }
+
+        let q = (n / 10.0 + 1.0) / 2.0;
+        let skip_min = q >= 1.0;
+        let skip_max = q <= 0.0;
+
+        let mut l = 0.0;
+        let mut m = 0.0;
+        for pair in &self.limit_pairs {
+            let o = pair.scale;
+            let s = wrap_coord(d * o);
+            let t = wrap_coord(e * o);
+            let u = wrap_coord(f * o);
+            let v = j * o;
+            let ey = e * o;
+            if !skip_min && let Some(oct) = &pair.min_oct {
+                l += improved_noise_sample(&oct.perm, oct.xo, oct.yo, oct.zo, s, t, u, v, ey) / o;
+            }
+            if !skip_max && let Some(oct) = &pair.max_oct {
+                m += improved_noise_sample(&oct.perm, oct.xo, oct.yo, oct.zo, s, t, u, v, ey) / o;
+            }
+        }
+
+        clamped_lerp(l / 512.0, m / 512.0, q) / 128.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +665,57 @@ mod tests {
             crate::ffi::oxidemc_perlin_free(h2);
         }
         assert_eq!(got.to_bits(), expected.to_bits());
+    }
+
+    #[test]
+    fn simplex_and_blended_noise_are_deterministic_and_bit_exact() {
+        let mut perm = [0u8; 256];
+        for (i, slot) in perm.iter_mut().enumerate() {
+            *slot = ((i * 41 + 13) & 255) as u8;
+        }
+        let s1 = simplex_noise_2d(&perm, 12.75, -34.25);
+        let s2 = simplex_noise_2d(&perm, 12.75, -34.25);
+        assert_eq!(s1.to_bits(), s2.to_bits());
+        assert!((-1.5..=1.5).contains(&s1));
+
+        let mut perms2 = Vec::with_capacity(512);
+        perms2.extend_from_slice(&perm);
+        perms2.extend_from_slice(&perm);
+        let ps = CompiledPerlinSimplexNoise::from_octaves(
+            2,
+            &[1, 1],
+            &[3.5, 7.25],
+            &[-1.5, 4.75],
+            &perms2,
+            1.0,
+            0.5,
+        )
+        .unwrap();
+        let got_ps = ps.sample_2d(10.5, -22.25, true);
+        let exp_ps = simplex_noise_2d(&perm, 10.5 * 1.0 + 3.5, -22.25 * 1.0 - 1.5) * 0.5
+            + simplex_noise_2d(&perm, 10.5 * 0.5 + 7.25, -22.25 * 0.5 + 4.75) * 1.0;
+        assert_eq!(got_ps.to_bits(), exp_ps.to_bits());
+
+        let mask = [1u8; 40];
+        let mut xos = [0.0; 40];
+        let mut yos = [0.0; 40];
+        let mut zos = [0.0; 40];
+        let mut bperms = vec![0u8; 40 * 256];
+        for i in 0..40 {
+            xos[i] = (i as f64) * 3.1 + 1.25;
+            yos[i] = (i as f64) * 5.7 + 2.5;
+            zos[i] = (i as f64) * 7.3 + 4.0;
+            for j in 0..256 {
+                bperms[i * 256 + j] = ((j * (i * 2 + 1) + 17) & 255) as u8;
+            }
+        }
+        let blended = CompiledBlendedNoise::from_flattened(
+            &mask, &xos, &yos, &zos, &bperms, 684.412, 684.412, 80.0, 160.0, 8.0,
+        )
+        .unwrap();
+        let b1 = blended.sample(128, 64, -256);
+        let b2 = blended.sample(128, 64, -256);
+        assert!(b1.is_finite());
+        assert_eq!(b1.to_bits(), b2.to_bits());
     }
 }

@@ -6,7 +6,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 /**
- * Reusable off-heap FFM runtime wrapper over {@link OxideNativeBridge} (ABI v3, zero GC churn per frame).
+ * Reusable off-heap FFM runtime wrapper over {@link OxideNativeBridge} (ABI v5, Java 22+, zero GC churn per frame).
  */
 public final class OxideNativeRuntime {
     private final OxideNativeBridge bridge;
@@ -77,7 +77,7 @@ public final class OxideNativeRuntime {
     }
 
     /**
-     * Fast (<2 ms) startup self-test verifying every ABI v3 Rust kernel through Java 25 FFM.
+     * Fast (<2 ms) startup self-test verifying every ABI v5 Rust kernel through Java 22+ FFM.
      */
     public synchronized String runStartupSelfTest() throws Throwable {
         long t0 = System.nanoTime();
@@ -142,6 +142,67 @@ public final class OxideNativeRuntime {
             }
         }
 
+        // 4b. ABI v5 Fused 40-octave BlendedNoise, PerlinSimplexNoise & Voronoi Biome
+        try (Arena local = Arena.ofConfined()) {
+            byte[] bmask = new byte[40];
+            double[] zeros40 = new double[40];
+            byte[] bperms = new byte[40 * 256];
+            java.util.Arrays.fill(bmask, (byte) 1);
+            for (int i = 0; i < bperms.length; i++) {
+                bperms[i] = (byte) ((i * 29 + 7) & 255);
+            }
+            long bHandle = bridge.blendedNoiseCreate(
+                local.allocateFrom(ValueLayout.JAVA_BYTE, bmask),
+                local.allocateFrom(ValueLayout.JAVA_DOUBLE, zeros40),
+                local.allocateFrom(ValueLayout.JAVA_DOUBLE, zeros40),
+                local.allocateFrom(ValueLayout.JAVA_DOUBLE, zeros40),
+                local.allocateFrom(ValueLayout.JAVA_BYTE, bperms),
+                684.412, 684.412, 80.0, 160.0, 8.0
+            );
+            if (bHandle == 0L) {
+                throw new IllegalStateException("ABI v5 BlendedNoise handle creation failed");
+            }
+            try {
+                double bv = bridge.blendedNoiseSample(bHandle, 16, 64, -16);
+                if (!Double.isFinite(bv)) {
+                    throw new IllegalStateException("ABI v5 BlendedNoise returned non-finite value");
+                }
+            } finally {
+                bridge.blendedNoiseFree(bHandle);
+            }
+
+            byte[] smask = new byte[] { 1, 1 };
+            double[] szeros = new double[] { 0.0, 0.0 };
+            byte[] sperms = new byte[512];
+            for (int i = 0; i < 512; i++) {
+                sperms[i] = (byte) ((i * 41 + 11) & 255);
+            }
+            long sHandle = bridge.perlinSimplexCreate(
+                2L,
+                local.allocateFrom(ValueLayout.JAVA_BYTE, smask),
+                local.allocateFrom(ValueLayout.JAVA_DOUBLE, szeros),
+                local.allocateFrom(ValueLayout.JAVA_DOUBLE, szeros),
+                local.allocateFrom(ValueLayout.JAVA_BYTE, sperms),
+                1.0, 0.5
+            );
+            if (sHandle == 0L) {
+                throw new IllegalStateException("ABI v5 PerlinSimplex handle creation failed");
+            }
+            try {
+                double sv = bridge.perlinSimplexSample(sHandle, 12.5, -8.25, true);
+                if (!Double.isFinite(sv)) {
+                    throw new IllegalStateException("ABI v5 PerlinSimplex returned non-finite value");
+                }
+            } finally {
+                bridge.perlinSimplexFree(sHandle);
+            }
+
+            int corner = bridge.biomeVoronoiCorner(0x123456789ABCDEFL, 10, 64, -20);
+            if (corner < 0 || corner > 7) {
+                throw new IllegalStateException("ABI v5 Voronoi corner out of range: " + corner);
+            }
+        }
+
         // 5. Spherical fog + frustum culling
         float[] identity = {
             1, 0, 0, 0,
@@ -165,7 +226,7 @@ public final class OxideNativeRuntime {
 
         double ms = (System.nanoTime() - t0) / 1_000_000.0;
         return String.format(
-            "ABI v%d verified in %.2f ms (morton=%d, greedy=1536->%d, zeroCopyBitStorage=OK, WorldDDA=OK, Perlin=OK)",
+            "ABI v%d verified in %.2f ms (morton=%d, greedy=1536->%d, zeroCopyBitStorage=OK, LockFreeDDA=OK, Blended40=OK, Simplex=OK, Voronoi=OK)",
             abi, ms, morton, quadCount
         );
     }
