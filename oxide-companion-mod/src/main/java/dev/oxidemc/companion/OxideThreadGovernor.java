@@ -3,11 +3,11 @@ package dev.oxidemc.companion;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Low-overhead OS/JVM Thread Priority Governor preventing background chunk-generation workers
- * (`Worker-Main-*`, `IO-Worker-*`, chunk builders) from starving the client `Render thread`
- * during fast Creative flying or world loading on 2-core / low-end CPUs.
+ * Windows- & Linux-safe gentle thread priority governor.
  *
- * Uses lock-free `ThreadGroup.enumerate` (zero safepoint stack-trace pause).
+ * Waits until startup/resource-reload settles (10s) and never demotes `Worker-Main` or `IO-Worker`
+ * to `MIN_PRIORITY`, preventing Win32 priority starvation during world load, texture stitching,
+ * and Sodium chunk meshing while still gently favoring the client Render thread.
  */
 public final class OxideThreadGovernor {
     private static final AtomicBoolean STARTED = new AtomicBoolean(false);
@@ -20,7 +20,7 @@ public final class OxideThreadGovernor {
         }
         Thread gov = new Thread(OxideThreadGovernor::governorLoop, "Oxide-Thread-Governor");
         gov.setDaemon(true);
-        gov.setPriority(Thread.MIN_PRIORITY);
+        gov.setPriority(Thread.MIN_PRIORITY + 1);
         gov.start();
     }
 
@@ -29,8 +29,9 @@ public final class OxideThreadGovernor {
         Thread[] buf = new Thread[128];
         int ticks = 0;
 
+        // Let Minecraft bootstrap, resource loading, and texture baking run at full unthrottled speed!
         try {
-            Thread.sleep(1500L);
+            Thread.sleep(10_000L);
         } catch (InterruptedException e) {
             return;
         }
@@ -50,7 +51,7 @@ public final class OxideThreadGovernor {
                     int tuned = 0;
                     for (int i = 0; i < count; i++) {
                         Thread t = buf[i];
-                        buf[i] = null; // Avoid retaining dead Thread references
+                        buf[i] = null;
                         if (t == null || !t.isAlive()) {
                             continue;
                         }
@@ -64,7 +65,7 @@ public final class OxideThreadGovernor {
                                 try {
                                     t.setPriority(target);
                                 } catch (Throwable ignored) {
-                                    // SecurityManager or OS-restricted priority
+                                    // OS-restricted priority
                                 }
                             }
                             tuned++;
@@ -73,13 +74,12 @@ public final class OxideThreadGovernor {
                     OxideMetrics.setThreadsTuned(tuned);
                 }
 
-                // Emit one concise live telemetry report ~25s after startup so Console confirms Rust activity
                 ticks++;
-                if (ticks == 6) {
+                if (ticks == 4) {
                     System.out.println("[OxideEngine] Live Rust telemetry: " + OxideMetrics.plainSummary());
                 }
 
-                Thread.sleep(4000L);
+                Thread.sleep(6000L);
             } catch (InterruptedException e) {
                 return;
             } catch (Throwable ignored) {
@@ -89,21 +89,22 @@ public final class OxideThreadGovernor {
     }
 
     private static int desiredPriority(String name, boolean lowCoreCpu) {
+        // Gentle +1 boost for Render thread (never MAX_PRIORITY, which starves Win32 GPU/IO/audio threads)
         if ("Render thread".equals(name)) {
-            return Thread.MAX_PRIORITY;
+            return Thread.NORM_PRIORITY + 1;
         }
-        if (name.startsWith("Worker-Main")
-            || name.startsWith("IO-Worker")
-            || name.startsWith("Download-")) {
-            return Thread.MIN_PRIORITY;
+        if (name.startsWith("Download-")) {
+            return Thread.NORM_PRIORITY - 2;
         }
-        if (name.startsWith("Chunk Render Task Executor")
-            || name.startsWith("Chunk-Builder")
-            || name.startsWith("Sodium-")) {
-            return Thread.MIN_PRIORITY + 1;
-        }
-        if (lowCoreCpu && "Server thread".equals(name)) {
-            return Thread.NORM_PRIORITY - 1;
+        // Only gently nudge background workers on <=4-thread CPUs; never drop to MIN_PRIORITY!
+        if (lowCoreCpu) {
+            if (name.startsWith("Worker-Main")
+                || name.startsWith("IO-Worker")
+                || name.startsWith("Chunk Render Task Executor")
+                || name.startsWith("Chunk-Builder")
+                || name.startsWith("Sodium-")) {
+                return Thread.NORM_PRIORITY - 1;
+            }
         }
         return -1;
     }

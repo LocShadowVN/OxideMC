@@ -12,8 +12,8 @@ use crate::greedy_mesh::{SECTION_VOLUME, greedy_mesh_section, voxel_index};
 use crate::noise::{CompiledBlendedNoise, CompiledPerlinNoise};
 use crate::occlusion::{is_ray_occluded, pack_opaque_bitset};
 use crate::palette::{
-    pack_bitstorage_u32, pack_palette_indices, packed_word_count, unpack_bitstorage_u32,
-    unpack_palette_indices,
+    FLAG_NON_EMPTY, FLAG_TICKING_BLOCK, count_section_blocks_from_bitstorage, pack_bitstorage_u32,
+    pack_palette_indices, packed_word_count, unpack_bitstorage_u32, unpack_palette_indices,
 };
 use std::hint::black_box;
 use std::time::Instant;
@@ -31,12 +31,13 @@ pub struct NativeBenchmarkReport {
     pub perlin_msamples_per_sec: f64,
     pub blended_noise_ksamples_per_sec: f64,
     pub voronoi_biome_msamples_per_sec: f64,
+    pub section_scan_ksections_per_sec: f64,
 }
 
 impl NativeBenchmarkReport {
     pub fn summary_line(&self) -> String {
         format!(
-            "Greedy Mesh: {}→{} quads (-{:.1}%, {:.1} µs) • Frustum+Fog: {:.1}M/s • 3D DDA: {:.1}M rays/s • BitStorage: {:.0}k/s • Perlin: {:.1}M/s • Blended40: {:.0}k/s • Voronoi: {:.1}M/s",
+            "Greedy Mesh: {}→{} quads (-{:.1}%, {:.1} µs) • Frustum+Fog: {:.1}M/s • 3D DDA: {:.1}M rays/s • BitStorage: {:.0}k/s • SectionScan: {:.0}k/s • Perlin: {:.1}M/s • Blended40: {:.0}k/s • Voronoi: {:.1}M/s",
             self.naive_quads,
             self.greedy_quads,
             self.quad_reduction_pct,
@@ -44,6 +45,7 @@ impl NativeBenchmarkReport {
             self.frustum_fog_mchunks_per_sec,
             self.dda_mrays_per_sec,
             self.bitstorage_unpack_ksections_per_sec,
+            self.section_scan_ksections_per_sec,
             self.perlin_msamples_per_sec,
             self.blended_noise_ksamples_per_sec,
             self.voronoi_biome_msamples_per_sec
@@ -257,6 +259,27 @@ pub fn run_self_benchmark() -> NativeBenchmarkReport {
     let voronoi_elapsed = t7.elapsed().as_secs_f64().max(1e-9);
     let voronoi_biome_msamples_per_sec = (voronoi_iters as f64 / voronoi_elapsed) / 1_000_000.0;
 
+    // 9. ABI v6 Direct BitStorage Chunk-Section Scan + Block Count benchmark
+    let scan_flags = [
+        0u8,
+        FLAG_NON_EMPTY,
+        FLAG_NON_EMPTY,
+        FLAG_NON_EMPTY,
+        FLAG_NON_EMPTY | FLAG_TICKING_BLOCK,
+    ];
+    let scan_iters = 4000usize;
+    let t8 = Instant::now();
+    let mut s_acc = 0u64;
+    for _ in 0..scan_iters {
+        if let Some(c) = count_section_blocks_from_bitstorage(black_box(&words_u32), 5, &scan_flags)
+        {
+            s_acc += c[0] as u64;
+        }
+    }
+    black_box(s_acc);
+    let scan_elapsed = t8.elapsed().as_secs_f64().max(1e-9);
+    let section_scan_ksections_per_sec = (scan_iters as f64 / scan_elapsed) / 1000.0;
+
     NativeBenchmarkReport {
         naive_quads,
         greedy_quads,
@@ -269,6 +292,7 @@ pub fn run_self_benchmark() -> NativeBenchmarkReport {
         perlin_msamples_per_sec,
         blended_noise_ksamples_per_sec,
         voronoi_biome_msamples_per_sec,
+        section_scan_ksections_per_sec,
     }
 }
 
@@ -287,5 +311,6 @@ mod tests {
         assert!(rep.perlin_msamples_per_sec > 0.0);
         assert!(rep.blended_noise_ksamples_per_sec > 0.0);
         assert!(rep.voronoi_biome_msamples_per_sec > 0.0);
+        assert!(rep.section_scan_ksections_per_sec > 0.0);
     }
 }

@@ -130,6 +130,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     text(&run.instance_name)
                         .size(12)
                         .color(p.text)
+                        .wrapping(text::Wrapping::WordOrGlyph)
                         .width(Length::Fill),
                     text(elapsed_str).size(11).color(p.text_muted),
                 ]
@@ -145,6 +146,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         )
         .padding(11)
         .width(Length::Fill)
+        .clip(true)
         .style(subtle_box(p))
         .into()
     } else {
@@ -156,7 +158,10 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         let frac = prog.fraction().clamp(0.0, 1.0);
         container(
             column![
-                text(&prog.current_label).size(11).color(p.text_secondary),
+                text(&prog.current_label)
+                    .size(11)
+                    .color(p.text_secondary)
+                    .wrapping(text::Wrapping::WordOrGlyph),
                 progress_bar(0.0..=1.0, frac).girth(5.0),
                 text(format!(
                     "{}/{} {}",
@@ -171,6 +176,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         )
         .padding(11)
         .width(Length::Fill)
+        .clip(true)
         .style(subtle_box(p))
         .into()
     } else {
@@ -215,6 +221,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                         text(&acc.username)
                             .size(13)
                             .color(p.text)
+                            .wrapping(text::Wrapping::WordOrGlyph)
                             .width(Length::Fill),
                         kind_pill
                     ]
@@ -269,9 +276,10 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     .height(Length::Fill);
 
     container(content)
-        .width(Length::Fixed(236.0))
+        .width(Length::Fixed(218.0))
         .height(Length::Fill)
-        .padding([18, 14])
+        .padding([16, 12])
+        .clip(true)
         .style(sidebar_style(p))
         .into()
 }

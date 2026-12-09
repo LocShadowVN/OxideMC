@@ -340,13 +340,13 @@ pub async fn poll_microsoft_device_flow(
 
     if !resp.status().is_success() {
         let err: MsErrorResponse = resp.json().await.map_err(|e| {
-            CoreError::Auth(format!("Không đọc được phản hồi Microsoft OAuth: {e}"))
+            CoreError::Auth(format!("Failed to parse Microsoft OAuth response: {e}"))
         })?;
         return match err.error.as_str() {
             "authorization_pending" => Ok(DevicePollStatus::Pending),
             "slow_down" => Ok(DevicePollStatus::SlowDown),
             _ => Err(CoreError::Auth(format!(
-                "Đăng nhập Microsoft thất bại ({}): {}",
+                "Microsoft sign-in failed ({}): {}",
                 err.error, err.error_description
             ))),
         };
@@ -387,7 +387,7 @@ pub async fn refresh_microsoft_account(
     if !resp.status().is_success() {
         let txt = resp.text().await.unwrap_or_default();
         return Err(CoreError::Auth(format!(
-            "Làm mới token Microsoft thất bại: {txt}"
+            "Failed to refresh Microsoft token: {txt}"
         )));
     }
     let mut ms_token: MsTokenResponse = resp.json().await?;
@@ -421,7 +421,9 @@ async fn exchange_ms_token_for_minecraft(
         .await?;
     if !xbl_resp.status().is_success() {
         let txt = xbl_resp.text().await.unwrap_or_default();
-        return Err(CoreError::Auth(format!("XBL auth thất bại: {txt}")));
+        return Err(CoreError::Auth(format!(
+            "Xbox Live authentication failed: {txt}"
+        )));
     }
     let xbl: XblResponse = xbl_resp.json().await?;
     let user_hash = xbl
@@ -429,7 +431,7 @@ async fn exchange_ms_token_for_minecraft(
         .xui
         .first()
         .map(|x| x.uhs.clone())
-        .ok_or_else(|| CoreError::Auth("Thiếu user hash (uhs) từ Xbox Live".to_string()))?;
+        .ok_or_else(|| CoreError::Auth("Missing user hash (uhs) from Xbox Live".to_string()))?;
 
     // 2. XSTS authorize
     let xsts_payload = serde_json::json!({
@@ -449,15 +451,15 @@ async fn exchange_ms_token_for_minecraft(
         let txt = xsts_resp.text().await.unwrap_or_default();
         if txt.contains("2148916233") {
             return Err(CoreError::Auth(
-                "Tài khoản Microsoft này chưa tạo hồ sơ Xbox Live.".to_string(),
+                "This Microsoft account does not have an Xbox Live profile yet.".to_string(),
             ));
         }
         if txt.contains("2148916238") {
             return Err(CoreError::Auth(
-                "Tài khoản trẻ em cần được thêm vào Microsoft Family bởi phụ huynh.".to_string(),
+                "Child accounts must be added to a Microsoft Family by a parent.".to_string(),
             ));
         }
-        return Err(CoreError::Auth(format!("XSTS auth thất bại: {txt}")));
+        return Err(CoreError::Auth(format!("XSTS authorization failed: {txt}")));
     }
     let xsts: XblResponse = xsts_resp.json().await?;
 
@@ -473,7 +475,7 @@ async fn exchange_ms_token_for_minecraft(
     if !mc_resp.status().is_success() {
         let txt = mc_resp.text().await.unwrap_or_default();
         return Err(CoreError::Auth(format!(
-            "Minecraft Services login thất bại: {txt}"
+            "Minecraft Services login failed: {txt}"
         )));
     }
     let mc_login: McLoginResponse = mc_resp.json().await?;
@@ -487,7 +489,7 @@ async fn exchange_ms_token_for_minecraft(
     if !prof_resp.status().is_success() {
         let txt = prof_resp.text().await.unwrap_or_default();
         return Err(CoreError::Auth(format!(
-            "Không tìm thấy hồ sơ Minecraft (tài khoản có thể chưa mua Java Edition): {txt}"
+            "Minecraft profile not found (account may not own Java Edition): {txt}"
         )));
     }
     let profile: McProfileResponse = prof_resp.json().await?;

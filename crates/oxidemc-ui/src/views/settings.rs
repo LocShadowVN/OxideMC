@@ -45,13 +45,13 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 text(i18n.t("Interface Language", "Ngôn ngữ giao diện"))
                     .size(13)
                     .color(p.text_secondary)
-                    .width(Length::Fixed(230.0)),
+                    .width(Length::Fixed(190.0)),
                 pick_list(
                     Language::ALL,
                     Some(app.config.language),
                     Message::LanguageSelected
                 )
-                .width(Length::Fixed(210.0)),
+                .width(Length::Fixed(200.0)),
                 container("").width(Length::Fill),
             ]
             .spacing(12)
@@ -103,7 +103,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                         text(app.ctx.paths.root.display().to_string())
                             .font(Font::MONOSPACE)
                             .size(12)
-                            .color(p.text_secondary),
+                            .color(p.text_secondary)
+                            .wrapping(text::Wrapping::WordOrGlyph),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
@@ -151,11 +152,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         ),
     };
 
-    let mut update_actions = row![
-        text(update_status_text)
-            .size(13)
-            .color(p.text_secondary)
-            .width(Length::Fill),
+    let mut update_btns = row![
         button(
             text(if app.checking_updates {
                 i18n.t("Checking...", "Đang kiểm tra...")
@@ -188,8 +185,17 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 .style(primary_button(p))
                 .on_press(Message::DownloadAndInstallUpdate)
         };
-        update_actions = update_actions.push(install_btn);
+        update_btns = update_btns.push(install_btn);
     }
+
+    let update_actions = column![
+        text(update_status_text)
+            .size(13)
+            .color(p.text_secondary)
+            .wrapping(text::Wrapping::WordOrGlyph),
+        update_btns.wrap().vertical_spacing(6),
+    ]
+    .spacing(8);
 
     let update_card = container(
         column![
@@ -279,23 +285,26 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             java_list = java_list.push(
                 container(
                     column![
-                        title_row,
+                        title_row.wrap().vertical_spacing(6),
                         text(rt.path.display().to_string())
                             .font(Font::MONOSPACE)
                             .size(11)
-                            .color(p.text_muted),
-                        text(health_hint).size(11).color(
-                            if health_info.map(|h| h.healthy).unwrap_or(true) {
+                            .color(p.text_muted)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                        text(health_hint)
+                            .size(11)
+                            .color(if health_info.map(|h| h.healthy).unwrap_or(true) {
                                 p.text_muted
                             } else {
                                 p.warn
-                            }
-                        ),
+                            })
+                            .wrapping(text::Wrapping::WordOrGlyph),
                     ]
                     .spacing(3),
                 )
                 .padding([10, 12])
                 .width(Length::Fill)
+                .clip(true)
                 .style(subtle_box(p)),
             );
         }
@@ -346,7 +355,9 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 java_dl_btn(17, "MC 1.17–1.20.4"),
                 java_dl_btn(8, "MC <= 1.16.5"),
             ]
-            .spacing(8),
+            .spacing(8)
+            .wrap()
+            .vertical_spacing(8),
             container(
                 text(format!(
                     "{}: {} {} · {} MB RAM · GPU: {} · GameMode: {} · libc: {}",
@@ -363,7 +374,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     oxidemc_core::java::detect_libc_flavor()
                 ))
                 .size(12)
-                .color(p.text_secondary),
+                .color(p.text_secondary)
+                .wrapping(text::Wrapping::WordOrGlyph),
             )
             .padding([9, 12])
             .width(Length::Fill)
@@ -448,7 +460,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 text(i18n.t("OxideBoost Preset", "Chế độ tối ưu OxideBoost"))
                     .size(13)
                     .color(p.text_secondary)
-                    .width(Length::Fixed(230.0)),
+                    .width(Length::Fixed(190.0)),
                 pick_list(preset_options, selected_preset, |item| {
                     Message::BoostPresetSelected(item.value)
                 })
@@ -458,14 +470,14 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             .align_y(Alignment::Center),
             toggler(app.config.enable_aot_cache)
                 .label(i18n.t(
-                    "Enable Java 25 AOT Cache (40–60% faster restarts, auto-retrains when mods/flags change)",
-                    "Bật Java 25 AOT Cache (khởi động nhanh hơn 40–60%, tự làm mới khi đổi mod/JVM)"
+                    "Enable Java 25 AOT Cache (optional; faster repeat boots on vanilla/static modpacks)",
+                    "Bật Java 25 AOT Cache (tùy chọn; tăng tốc khởi động lại trên bản cố định mod)"
                 ))
                 .on_toggle(Message::EnableAotCacheToggled),
             toggler(app.config.auto_sync_companion_mod)
                 .label(i18n.t(
-                    "Auto-sync OxideEngine Rust Mod (Java 22+ FFM ABI v5 + Mixins + F3 HUD) for Oxide/Fabric/Quilt",
-                    "Tự đồng bộ Mod Rust OxideEngine (Java 22+ FFM ABI v5 + Mixin + HUD F3) cho Oxide/Fabric/Quilt"
+                    "Auto-sync OxideEngine Rust Mod (Java 22+ FFM + C2 FastHandles + Mixins + F3 HUD)",
+                    "Tự đồng bộ Mod Rust OxideEngine (Java 22+ FFM + C2 FastHandles + Mixin + HUD F3)"
                 ))
                 .on_toggle(Message::AutoSyncCompanionToggled),
             container(
@@ -477,18 +489,21 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                                 oxidemc_native::ABI_VERSION
                             ))
                             .size(12)
-                            .color(p.text),
+                            .color(p.text)
+                            .wrapping(text::Wrapping::WordOrGlyph),
                             text(format!(
                                 "Oxide Companion Mod (.jar): {companion_status}"
                             ))
                             .size(11)
-                            .color(p.text_muted),
+                            .color(p.text_muted)
+                            .wrapping(text::Wrapping::WordOrGlyph),
                             text(i18n.t(
                                 "Note: The Rust native mod uses Java 22+ Foreign Function & Memory (FFM) API and only activates on Minecraft instances running Java 22 or newer (e.g. MC 26.x on Java 25, or 1.20.5–1.21.x launched with Java 22+).",
                                 "Lưu ý: Mod Rust sử dụng Project Panama FFM API nên chỉ hoạt động với các phiên bản Minecraft chạy từ Java 22 trở lên (VD: MC 26.x mặc định Java 25, hoặc 1.20.5–1.21.x khi chọn Java 22+). Các bản cũ hơn tự động dùng tối ưu JVM."
                             ))
                             .size(11)
-                            .color(p.text_muted),
+                            .color(p.text_muted)
+                            .wrapping(text::Wrapping::WordOrGlyph),
                         ]
                         .spacing(3)
                         .width(Length::Fill),
@@ -511,25 +526,35 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                             app.last_benchmark
                                 .as_ref()
                                 .map(|b| b.summary_line())
-                                .unwrap_or_else(|| i18n
-                                    .t(
-                                        "Click 'Run CPU Benchmark' to measure Rust Greedy Mesh, Fog+Frustum, Lock-Free DDA, BitStorage, Perlin, Blended40 & Voronoi throughput.",
-                                        "Bấm 'Chạy Benchmark CPU' để đo trực tiếp hiệu năng các nhân Rust ABI v5 trên máy này."
-                                    )
-                                    .to_string())
+                                .unwrap_or_else(|| {
+                                    if i18n.is_vi() {
+                                        format!(
+                                            "Bấm 'Chạy Benchmark CPU' để đo trực tiếp hiệu năng các nhân Rust ABI v{} trên máy này.",
+                                            oxidemc_native::ABI_VERSION
+                                        )
+                                    } else {
+                                        format!(
+                                            "Click 'Run CPU Benchmark' to measure Rust ABI v{} Greedy Mesh, Fog+Frustum, Lock-Free DDA, BitStorage, SectionScan, Perlin, Blended40 & Voronoi throughput.",
+                                            oxidemc_native::ABI_VERSION
+                                        )
+                                    }
+                                })
                         )
                         .font(Font::MONOSPACE)
                         .size(11)
-                        .color(p.text_secondary),
+                        .color(p.text_secondary)
+                        .wrapping(text::Wrapping::WordOrGlyph),
                     )
                     .padding([8, 10])
                     .width(Length::Fill)
+                    .clip(true)
                     .style(console_well(p)),
                 ]
                 .spacing(8),
             )
             .padding(12)
             .width(Length::Fill)
+            .clip(true)
             .style(subtle_box(p)),
             row![
                 text(format!(
@@ -539,7 +564,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 ))
                 .size(13)
                 .color(p.text_secondary)
-                .width(Length::Fixed(230.0)),
+                .width(Length::Fixed(190.0)),
                 slider(
                     512..=8192,
                     app.config.default_min_ram_mb,
@@ -558,7 +583,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 ))
                 .size(13)
                 .color(p.text_secondary)
-                .width(Length::Fixed(230.0)),
+                .width(Length::Fixed(190.0)),
                 slider(
                     1024..=16384,
                     app.config.default_max_ram_mb,
@@ -577,8 +602,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 ))
                 .size(13)
                 .color(p.text_secondary)
-                .width(Length::Fixed(230.0)),
-                slider(2..=24, app.config.download_concurrency as u32, |v| {
+                .width(Length::Fixed(190.0)),
+                slider(2..=48, app.config.download_concurrency as u32, |v| {
                     Message::DownloadConcurrencyChanged(v as usize)
                 })
                 .width(Length::Fill),

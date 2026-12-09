@@ -916,9 +916,25 @@ fn pack_override_dir(
     Ok(())
 }
 
-/// Safely join a relative path inside a base directory, rejecting `..` or absolute paths.
+/// Safely join a relative path inside a base directory, rejecting `..`, NUL bytes, Windows drive prefixes, or absolute paths.
 pub fn safe_join(base: &Path, rel: &str) -> CoreResult<PathBuf> {
-    let p = Path::new(rel);
+    if rel.contains('\0') {
+        return Err(CoreError::InvalidState(format!(
+            "Invalid NUL byte in path: {rel}"
+        )));
+    }
+    let normalized = rel.replace('\\', "/");
+    if normalized.starts_with('/')
+        || normalized.starts_with("//")
+        || (normalized.len() >= 2
+            && normalized.as_bytes()[0].is_ascii_alphabetic()
+            && normalized.as_bytes()[1] == b':')
+    {
+        return Err(CoreError::InvalidState(format!(
+            "Invalid absolute or drive-prefixed path: {rel}"
+        )));
+    }
+    let p = Path::new(&normalized);
     let mut out = base.to_path_buf();
     for comp in p.components() {
         match comp {
@@ -926,7 +942,7 @@ pub fn safe_join(base: &Path, rel: &str) -> CoreResult<PathBuf> {
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(CoreError::InvalidState(format!(
-                    "Invalid path inside modpack archive: {rel}"
+                    "Invalid path inside archive: {rel}"
                 )));
             }
         }
@@ -972,6 +988,9 @@ mod tests {
         assert!(safe_join(base, "mods/sodium.jar").is_ok());
         assert!(safe_join(base, "../evil.sh").is_err());
         assert!(safe_join(base, "/etc/passwd").is_err());
+        assert!(safe_join(base, r"..\..\Windows\System32\evil.dll").is_err());
+        assert!(safe_join(base, "C:/Windows/evil.exe").is_err());
+        assert!(safe_join(base, "mods/bad\0.jar").is_err());
     }
 
     #[test]

@@ -2190,12 +2190,6 @@ impl OxideApp {
                             let _ = InstanceManager::new(&self.ctx.paths).save(&inst);
                         }
                         self.reload_instances();
-                        self.java_runtimes = discover_java_runtimes(&self.ctx.paths.runtimes_dir());
-                        self.java_health = self
-                            .java_runtimes
-                            .iter()
-                            .map(|r| audit_runtime_dependencies(&r.path))
-                            .collect();
                         self.set_banner(
                             StatusKind::Success,
                             if vi {
@@ -3346,7 +3340,7 @@ impl OxideApp {
                 Task::none()
             }
             Message::DownloadConcurrencyChanged(v) => {
-                self.config.download_concurrency = v.clamp(1, 24);
+                self.config.download_concurrency = v.clamp(1, 48);
                 Task::none()
             }
             Message::AutoDownloadJavaToggled(v) => {
@@ -3721,6 +3715,7 @@ impl OxideApp {
                     })
                     .size(13)
                     .color(p.text)
+                    .wrapping(text::Wrapping::WordOrGlyph)
                     .width(Length::Fill),
                     iced::widget::button(text(i18n.t("Release Notes", "Chi tiết")).size(12))
                         .padding([6, 11])
@@ -3733,6 +3728,7 @@ impl OxideApp {
             )
             .padding([10, 14])
             .width(Length::Fill)
+            .clip(true)
             .style(crate::theme::banner_style(p, p.accent, p.card));
 
             main_col = main_col.push(update_bar);
@@ -3750,7 +3746,11 @@ impl OxideApp {
             };
             let banner_bar = container(
                 row![
-                    text(&banner.text).size(13).color(fg).width(Length::Fill),
+                    text(&banner.text)
+                        .size(13)
+                        .color(fg)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .width(Length::Fill),
                     iced::widget::button(text(i18n.t("Dismiss", "Đóng")).size(12))
                         .on_press(Message::DismissBanner)
                         .style(crate::theme::ghost_button(p))
@@ -3761,6 +3761,7 @@ impl OxideApp {
             )
             .padding([9, 14])
             .width(Length::Fill)
+            .clip(true)
             .style(crate::theme::banner_style(p, accent, bg));
 
             main_col = main_col.push(banner_bar);
@@ -3769,9 +3770,10 @@ impl OxideApp {
         main_col = main_col.push(page_content);
 
         let main_pane = container(main_col)
-            .padding([20, 24])
+            .padding([18, 20])
             .width(Length::Fill)
             .height(Length::Fill)
+            .clip(true)
             .style(page_bg(p));
 
         row![sidebar, main_pane]

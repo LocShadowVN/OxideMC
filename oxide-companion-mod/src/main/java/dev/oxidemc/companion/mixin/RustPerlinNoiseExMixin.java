@@ -1,7 +1,6 @@
 package dev.oxidemc.companion.mixin;
 
-import dev.oxidemc.bridge.OxideNativeBridge;
-import dev.oxidemc.companion.OxideCompanionMod;
+import dev.oxidemc.bridge.OxideFastHandles;
 import dev.oxidemc.companion.OxideMetrics;
 import dev.oxidemc.companion.OxidePerlinBridge;
 import org.spongepowered.asm.mixin.Mixin;
@@ -12,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Optional Mixin for the deprecated 6-argument `PerlinNoise.getValue(x, y, z, yScale, yMax, useFixedY)`
- * overload when present on a Minecraft build.
+ * overload using C2 constant-folded `OxideFastHandles`.
  */
 @Mixin(targets = "net.minecraft.world.level.levelgen.synth.PerlinNoise", remap = false)
 public abstract class RustPerlinNoiseExMixin {
@@ -20,19 +19,16 @@ public abstract class RustPerlinNoiseExMixin {
     private volatile long oxide$handleEx;
 
     @Unique
-    private volatile boolean oxide$initExDone;
-
-    @Unique
-    private long oxide$getOrCompileHandleEx() {
-        if (this.oxide$initExDone) {
-            return this.oxide$handleEx;
-        }
+    private long oxide$initHandleEx() {
         synchronized (this) {
-            if (!this.oxide$initExDone) {
-                this.oxide$handleEx = OxidePerlinBridge.compileHandle(this);
-                this.oxide$initExDone = true;
+            long h = this.oxide$handleEx;
+            if (h != 0L) {
+                return h;
             }
-            return this.oxide$handleEx;
+            long compiled = OxidePerlinBridge.compileHandle(this);
+            h = compiled != 0L ? compiled : -1L;
+            this.oxide$handleEx = h;
+            return h;
         }
     }
 
@@ -46,16 +42,15 @@ public abstract class RustPerlinNoiseExMixin {
         boolean useFixedY,
         CallbackInfoReturnable<Double> cir
     ) {
-        long handle = this.oxide$getOrCompileHandleEx();
+        long handle = this.oxide$handleEx;
         if (handle == 0L) {
-            return;
+            handle = this.oxide$initHandleEx();
         }
-        OxideNativeBridge bridge = OxideCompanionMod.bridge();
-        if (bridge == null) {
+        if (handle <= 0L) {
             return;
         }
         try {
-            double val = bridge.perlinSampleEx(handle, x, y, z, yScale, yMax, useFixedY);
+            double val = OxideFastHandles.perlinSampleEx(handle, x, y, z, yScale, yMax, useFixedY);
             OxideMetrics.incPerlin();
             cir.setReturnValue(val);
         } catch (Throwable ignored) {

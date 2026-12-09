@@ -11,39 +11,47 @@ const MAX_RENDERED_LOG_LINES: usize = 400;
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let i18n = app.i18n();
-    let header = row![
-        column![
-            text(i18n.t("Console", "Console Log"))
-                .size(22)
-                .color(p.text),
-            text(i18n.t(
-                "Live Minecraft stdout/stderr stream, Rust telemetry, and Rhai script output.",
-                "Theo dõi trực tiếp stdout/stderr của Minecraft, thông số Rust và đầu ra Rhai script."
-            ))
-            .size(12)
-            .color(p.text_muted),
+    let header = column![
+        row![
+            column![
+                text(i18n.t("Console", "Console Log"))
+                    .size(22)
+                    .color(p.text),
+                text(i18n.t(
+                    "Live Minecraft stdout/stderr stream, Rust telemetry, and Rhai script output.",
+                    "Theo dõi trực tiếp stdout/stderr của Minecraft, thông số Rust và đầu ra Rhai script."
+                ))
+                .size(12)
+                .color(p.text_muted)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+        ],
+        row![
+            button(text(i18n.t("Analyze Crash", "Phân tích Crash")).size(12))
+                .padding([7, 12])
+                .style(secondary_button(p))
+                .on_press(Message::AnalyzeCrashNow),
+            button(text(i18n.t("Crash Report", "Mở Crash Report")).size(12))
+                .padding([7, 12])
+                .style(ghost_button(p))
+                .on_press(Message::OpenLatestCrashReport),
+            button(text(i18n.t("Copy Logs", "Sao chép")).size(12))
+                .padding([7, 12])
+                .style(ghost_button(p))
+                .on_press(Message::CopyConsoleLogs),
+            button(text(i18n.t("Clear", "Xóa")).size(12))
+                .padding([7, 12])
+                .style(ghost_danger_button(p))
+                .on_press(Message::ClearConsole),
         ]
-        .spacing(3)
-        .width(Length::Fill),
-        button(text(i18n.t("Analyze Crash", "Phân tích Crash")).size(12))
-            .padding([7, 12])
-            .style(secondary_button(p))
-            .on_press(Message::AnalyzeCrashNow),
-        button(text(i18n.t("Crash Report", "Mở Crash Report")).size(12))
-            .padding([7, 12])
-            .style(ghost_button(p))
-            .on_press(Message::OpenLatestCrashReport),
-        button(text(i18n.t("Copy Logs", "Sao chép")).size(12))
-            .padding([7, 12])
-            .style(ghost_button(p))
-            .on_press(Message::CopyConsoleLogs),
-        button(text(i18n.t("Clear", "Xóa")).size(12))
-            .padding([7, 12])
-            .style(ghost_danger_button(p))
-            .on_press(Message::ClearConsole),
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(6),
     ]
-    .spacing(6)
-    .align_y(Alignment::Center);
+    .spacing(8);
 
     let filters: &[(LogFilter, &str)] = &[
         (LogFilter::All, i18n.t("All", "Tất cả")),
@@ -142,7 +150,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             ))
             .font(Font::MONOSPACE)
             .size(12)
-            .color(color),
+            .color(color)
+            .wrapping(text::Wrapping::WordOrGlyph),
         );
     }
 
@@ -150,6 +159,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         .padding(14)
         .width(Length::Fill)
         .height(Length::Fill)
+        .clip(true)
         .style(console_well(p));
 
     let mut page = column![header, toolbar].spacing(12).height(Length::Fill);
@@ -162,21 +172,24 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     diag.title
                 ))
                 .size(14)
-                .color(p.danger),
+                .color(p.danger)
+                .wrapping(text::Wrapping::WordOrGlyph),
                 text(format!(
                     "{}: {}",
                     i18n.t("Cause", "Nguyên nhân"),
                     diag.cause
                 ))
                 .size(12)
-                .color(p.text),
+                .color(p.text)
+                .wrapping(text::Wrapping::WordOrGlyph),
                 text(format!(
                     "{}: {}",
                     i18n.t("Suggested Fix", "Gợi ý khắc phục"),
                     diag.suggestion
                 ))
                 .size(12)
-                .color(p.accent),
+                .color(p.accent)
+                .wrapping(text::Wrapping::WordOrGlyph),
                 text(format!(
                     "{}: {}",
                     i18n.t("Matched Log", "Log gốc"),
@@ -184,12 +197,14 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 ))
                 .font(Font::MONOSPACE)
                 .size(11)
-                .color(p.text_muted),
+                .color(p.text_muted)
+                .wrapping(text::Wrapping::WordOrGlyph),
             ]
             .spacing(4),
         )
         .padding(14)
         .width(Length::Fill)
+        .clip(true)
         .style(banner_style(
             p,
             p.danger,

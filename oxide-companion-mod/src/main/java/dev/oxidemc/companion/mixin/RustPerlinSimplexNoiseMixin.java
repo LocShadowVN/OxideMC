@@ -1,7 +1,6 @@
 package dev.oxidemc.companion.mixin;
 
-import dev.oxidemc.bridge.OxideNativeBridge;
-import dev.oxidemc.companion.OxideCompanionMod;
+import dev.oxidemc.bridge.OxideFastHandles;
 import dev.oxidemc.companion.OxideMetrics;
 import dev.oxidemc.companion.OxidePerlinBridge;
 import org.spongepowered.asm.mixin.Mixin;
@@ -11,8 +10,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Multi-octave 2D Rust acceleration for `PerlinSimplexNoise.getValue(x, z, useNoiseOffsets)` (ABI v5).
- * Speeds up biome climate, surface rules, and End island terrain generation with 100% seed parity.
+ * Multi-octave 2D Rust acceleration for `PerlinSimplexNoise.getValue(x, z, useNoiseOffsets)` (ABI v6).
  */
 @Mixin(targets = "net.minecraft.world.level.levelgen.synth.PerlinSimplexNoise", remap = false)
 public abstract class RustPerlinSimplexNoiseMixin {
@@ -20,19 +18,16 @@ public abstract class RustPerlinSimplexNoiseMixin {
     private volatile long oxide$simplexHandle;
 
     @Unique
-    private volatile boolean oxide$simplexInitDone;
-
-    @Unique
-    private long oxide$getOrCompileSimplex() {
-        if (this.oxide$simplexInitDone) {
-            return this.oxide$simplexHandle;
-        }
+    private long oxide$initSimplex() {
         synchronized (this) {
-            if (!this.oxide$simplexInitDone) {
-                this.oxide$simplexHandle = OxidePerlinBridge.compilePerlinSimplex(this);
-                this.oxide$simplexInitDone = true;
+            long h = this.oxide$simplexHandle;
+            if (h != 0L) {
+                return h;
             }
-            return this.oxide$simplexHandle;
+            long compiled = OxidePerlinBridge.compilePerlinSimplex(this);
+            h = compiled != 0L ? compiled : -1L;
+            this.oxide$simplexHandle = h;
+            return h;
         }
     }
 
@@ -43,16 +38,15 @@ public abstract class RustPerlinSimplexNoiseMixin {
         boolean useNoiseOffsets,
         CallbackInfoReturnable<Double> cir
     ) {
-        long handle = this.oxide$getOrCompileSimplex();
+        long handle = this.oxide$simplexHandle;
         if (handle == 0L) {
-            return;
+            handle = this.oxide$initSimplex();
         }
-        OxideNativeBridge bridge = OxideCompanionMod.bridge();
-        if (bridge == null) {
+        if (handle <= 0L) {
             return;
         }
         try {
-            double val = bridge.perlinSimplexSample(handle, x, z, useNoiseOffsets);
+            double val = OxideFastHandles.perlinSimplexSample(handle, x, z, useNoiseOffsets);
             OxideMetrics.incSimplexNoise();
             cir.setReturnValue(val);
         } catch (Throwable ignored) {

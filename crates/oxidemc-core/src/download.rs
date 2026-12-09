@@ -6,8 +6,9 @@ use sha2::Sha512;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
 pub enum Checksum {
@@ -200,7 +201,7 @@ async fn download_once(
         }
     }
 
-    tokio::fs::rename(&tmp_path, &task.dest).await?;
+    crate::security::rename_with_retry_async(&tmp_path, &task.dest).await?;
     Ok(())
 }
 
@@ -236,40 +237,75 @@ async fn download_batch_with_mode(
         return Ok(());
     }
 
-    let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 32)));
-    let completed = Arc::new(AtomicUsize::new(0));
-    let downloaded_bytes = Arc::new(AtomicU64::new(0));
-    let mut handles = Vec::with_capacity(total);
+    // Fast pre-filter on blocking pool avoids spawning thousands of tokio tasks for already-cached files
+    let (pending, already_done) = if fast_verify {
+        tokio::task::spawn_blocking(move || {
+            let mut missing = Vec::new();
+            let mut cached = 0usize;
+            for t in tasks {
+                if verify_file_fast(&t.dest, t.expected_size) {
+                    cached += 1;
+                } else {
+                    missing.push(t);
+                }
+            }
+            (missing, cached)
+        })
+        .await
+        .map_err(|e| CoreError::InvalidState(format!("Cache pre-scan failed: {e}")))?
+    } else {
+        (tasks, 0usize)
+    };
 
-    for task in tasks {
-        let permit_sem = sem.clone();
+    if pending.is_empty() {
+        if let Some(tx) = &progress_tx {
+            let _ = tx.send(DownloadProgress {
+                completed_files: total,
+                total_files: total,
+                downloaded_bytes: 0,
+                current_label: "All files verified from local cache".to_string(),
+            });
+        }
+        return Ok(());
+    }
+
+    let limit = concurrency.clamp(1, 48);
+    let completed = Arc::new(AtomicUsize::new(already_done));
+    let downloaded_bytes = Arc::new(AtomicU64::new(0));
+    let last_emit_ms = Arc::new(AtomicU64::new(0));
+
+    let mut stream = futures_util::stream::iter(pending.into_iter().map(|task| {
         let http = http.clone();
         let completed = completed.clone();
         let downloaded_bytes = downloaded_bytes.clone();
+        let last_emit_ms = last_emit_ms.clone();
         let progress_tx = progress_tx.clone();
-
-        handles.push(tokio::spawn(async move {
-            let _permit = permit_sem
-                .acquire()
-                .await
-                .map_err(|_| CoreError::InvalidState("Download semaphore closed".to_string()))?;
+        async move {
             download_file_with_mode(&http, &task, Some(&downloaded_bytes), fast_verify).await?;
             let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
             if let Some(tx) = &progress_tx {
-                let _ = tx.send(DownloadProgress {
-                    completed_files: done,
-                    total_files: total,
-                    downloaded_bytes: downloaded_bytes.load(Ordering::Relaxed),
-                    current_label: task.label.clone(),
-                });
+                let now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let prev = last_emit_ms.load(Ordering::Relaxed);
+                if done == total || now_ms.saturating_sub(prev) >= 50 {
+                    last_emit_ms.store(now_ms, Ordering::Relaxed);
+                    let _ = tx.send(DownloadProgress {
+                        completed_files: done,
+                        total_files: total,
+                        downloaded_bytes: downloaded_bytes.load(Ordering::Relaxed),
+                        current_label: task.label.clone(),
+                    });
+                }
             }
             Ok::<(), CoreError>(())
-        }));
-    }
+        }
+    }))
+    .buffer_unordered(limit);
 
-    for h in handles {
-        h.await
-            .map_err(|e| CoreError::InvalidState(format!("Download task panicked: {e}")))??;
+    while let Some(res) = stream.next().await {
+        res?;
     }
 
     Ok(())
@@ -309,6 +345,11 @@ pub async fn fetch_cached_image_bytes(
     }
 
     let resp = http.get(url).send().await?.error_for_status()?;
+    // Enforce host allowlist after HTTP redirects as well
+    crate::security::validate_https_url(
+        resp.url().as_str(),
+        Some(crate::security::TRUSTED_IMAGE_HOSTS),
+    )?;
     if let Some(len) = resp.content_length()
         && len > MAX_ICON_BYTES as u64
     {
@@ -338,7 +379,7 @@ pub async fn fetch_cached_image_bytes(
     tokio::fs::create_dir_all(&icons_dir).await?;
     let tmp_path = icons_dir.join(format!(".{safe_key}.part"));
     if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
-        let _ = tokio::fs::rename(&tmp_path, &cached_path).await;
+        let _ = crate::security::rename_with_retry_async(&tmp_path, &cached_path).await;
     }
     Ok(bytes)
 }

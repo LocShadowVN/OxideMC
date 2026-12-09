@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "oxide-companion",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "name": "OxideEngine (Rust FFM + Mixins)",
-  "description": "Java 22+ Project Panama FFM ABI v5 + self-verifying Mixin engine connecting Fabric/Quilt clients to Rust liboxidemc_native: live F3 HUD telemetry, Render-Thread priority governor, LazyDFU fast boot, zero-copy Rust SimpleBitStorage unpacking, fused 40-octave BlendedNoise, dual-Perlin NormalNoise, PerlinSimplexNoise, Voronoi Biome zoom, and lock-free Rust 3D DDA culling.",
+  "description": "Java 22+ Project Panama FFM ABI v6 + C2 constant-folded MethodHandle Mixin engine connecting Fabric/Quilt clients to Rust liboxidemc_native: live F3 HUD telemetry, safe thread governor, LazyDFU fast boot, zero-copy Rust SimpleBitStorage unpacking, direct BitStorage occlusion scanner, fused 40-octave BlendedNoise, dual-Perlin NormalNoise, PerlinSimplexNoise, Voronoi Biome zoom, and lock-free Rust 3D DDA culling.",
   "authors": ["OxideMC Contributors"],
   "license": "GPL-3.0-only",
   "environment": "client",

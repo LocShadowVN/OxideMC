@@ -3,9 +3,10 @@
 //! All functions validate null pointers and buffer lengths safely before dereferencing.
 
 use crate::ABI_VERSION;
-use crate::biome::voronoi_biome_corner;
+use crate::biome::{voronoi_biome_corner, voronoi_biome_corners_batch};
 use crate::frustum::Frustum;
 use crate::greedy_mesh::{GreedyQuad, SECTION_VOLUME, greedy_mesh_section_into};
+use crate::handles::HandleTable;
 use crate::morton::morton3d_encode;
 use crate::noise::{
     CompiledBlendedNoise, CompiledPerlinNoise, CompiledPerlinSimplexNoise,
@@ -13,9 +14,39 @@ use crate::noise::{
 };
 use crate::occlusion::{global_world_grid, is_ray_occluded};
 use crate::palette::{
-    pack_bitstorage_u32, pack_palette_indices, unpack_bitstorage_u32, unpack_palette_indices,
+    compute_heightmap_from_bitstorage, count_section_blocks_from_bitstorage, pack_bitstorage_u32,
+    pack_palette_indices, unpack_bitstorage_u32, unpack_palette_indices,
 };
 use std::slice;
+use std::sync::OnceLock;
+
+/// Safety cap for FFM batch lengths to prevent integer-overflow or wild-size UB.
+const MAX_FFI_BATCH: usize = 1_048_576;
+
+fn perlin_table() -> &'static HandleTable<CompiledPerlinNoise> {
+    static TABLE: OnceLock<HandleTable<CompiledPerlinNoise>> = OnceLock::new();
+    TABLE.get_or_init(HandleTable::new)
+}
+
+fn blended_table() -> &'static HandleTable<CompiledBlendedNoise> {
+    static TABLE: OnceLock<HandleTable<CompiledBlendedNoise>> = OnceLock::new();
+    TABLE.get_or_init(HandleTable::new)
+}
+
+fn simplex_table() -> &'static HandleTable<CompiledPerlinSimplexNoise> {
+    static TABLE: OnceLock<HandleTable<CompiledPerlinSimplexNoise>> = OnceLock::new();
+    TABLE.get_or_init(HandleTable::new)
+}
+
+#[inline(always)]
+fn valid_ptr_ro<T>(ptr: *const T) -> bool {
+    !ptr.is_null() && ptr.is_aligned()
+}
+
+#[inline(always)]
+fn valid_ptr_rw<T>(ptr: *mut T) -> bool {
+    !ptr.is_null() && ptr.is_aligned()
+}
 
 /// Return the native ABI version so Java companions can verify compatibility at startup.
 #[unsafe(no_mangle)]
@@ -43,12 +74,13 @@ pub unsafe extern "C" fn oxidemc_cull_sections_batch(
     section_size: f32,
     out_visible: *mut u8,
 ) -> usize {
-    if mvp_col_major.is_null()
-        || origins_x.is_null()
-        || origins_y.is_null()
-        || origins_z.is_null()
-        || out_visible.is_null()
+    if !valid_ptr_ro(mvp_col_major)
+        || !valid_ptr_ro(origins_x)
+        || !valid_ptr_ro(origins_y)
+        || !valid_ptr_ro(origins_z)
+        || !valid_ptr_rw(out_visible)
         || count == 0
+        || count > MAX_FFI_BATCH
     {
         return 0;
     }
@@ -85,12 +117,13 @@ pub unsafe extern "C" fn oxidemc_cull_sections_sphere_frustum(
     section_size: f32,
     out_visible: *mut u8,
 ) -> usize {
-    if mvp_col_major.is_null()
-        || origins_x.is_null()
-        || origins_y.is_null()
-        || origins_z.is_null()
-        || out_visible.is_null()
+    if !valid_ptr_ro(mvp_col_major)
+        || !valid_ptr_ro(origins_x)
+        || !valid_ptr_ro(origins_y)
+        || !valid_ptr_ro(origins_z)
+        || !valid_ptr_rw(out_visible)
         || count == 0
+        || count > MAX_FFI_BATCH
     {
         return 0;
     }
@@ -232,7 +265,13 @@ pub unsafe extern "C" fn oxidemc_unpack_bitstorage_u32(
     size: usize,
     out: *mut u32,
 ) -> usize {
-    if words.is_null() || out.is_null() || word_len == 0 || size == 0 {
+    if !valid_ptr_ro(words)
+        || !valid_ptr_rw(out)
+        || word_len == 0
+        || word_len > MAX_FFI_BATCH
+        || size == 0
+        || size > MAX_FFI_BATCH
+    {
         return 0;
     }
     let w_slice = unsafe { slice::from_raw_parts(words, word_len) };
@@ -252,7 +291,13 @@ pub unsafe extern "C" fn oxidemc_pack_bitstorage_u32(
     out_words: *mut u64,
     out_cap: usize,
 ) -> usize {
-    if src.is_null() || out_words.is_null() || size == 0 || out_cap == 0 {
+    if !valid_ptr_ro(src)
+        || !valid_ptr_rw(out_words)
+        || size == 0
+        || size > MAX_FFI_BATCH
+        || out_cap == 0
+        || out_cap > MAX_FFI_BATCH
+    {
         return 0;
     }
     let src_slice = unsafe { slice::from_raw_parts(src, size) };
@@ -452,7 +497,7 @@ pub unsafe extern "C" fn oxidemc_perlin_create(
         lowest_freq_input,
         lowest_freq_value,
     ) {
-        Some(compiled) => Box::into_raw(Box::new(compiled)) as usize as u64,
+        Some(compiled) => perlin_table().insert(compiled),
         None => 0,
     }
 }
@@ -460,20 +505,16 @@ pub unsafe extern "C" fn oxidemc_perlin_create(
 /// Lock-free, zero-allocation multi-octave 3D Perlin noise sample (`PerlinNoise.getValue(x, y, z)`).
 ///
 /// # Safety
-/// `handle` must be a live handle returned by `oxidemc_perlin_create` (or `0`).
+/// `handle` must be a live generational handle returned by `oxidemc_perlin_create` (or `0`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxidemc_perlin_sample(handle: u64, x: f64, y: f64, z: f64) -> f64 {
-    if handle == 0 {
-        return 0.0;
-    }
-    let ptr = handle as usize as *const CompiledPerlinNoise;
-    unsafe { (*ptr).sample_3d(x, y, z) }
+    unsafe { perlin_table().with_ref(handle, |p| p.sample_3d(x, y, z)) }.unwrap_or(0.0)
 }
 
 /// Lock-free extended multi-octave 3D Perlin noise sample (`PerlinNoise.getValue(x, y, z, yScale, yMax, useFixedY)`).
 ///
 /// # Safety
-/// `handle` must be a live handle returned by `oxidemc_perlin_create` (or `0`).
+/// `handle` must be a live generational handle returned by `oxidemc_perlin_create` (or `0`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxidemc_perlin_sample_ex(
     handle: u64,
@@ -484,18 +525,19 @@ pub unsafe extern "C" fn oxidemc_perlin_sample_ex(
     y_max: f64,
     use_fixed_y: u8,
 ) -> f64 {
-    if handle == 0 {
-        return 0.0;
+    unsafe {
+        perlin_table().with_ref(handle, |p| {
+            p.sample_3d_ex(x, y, z, y_scale, y_max, use_fixed_y != 0)
+        })
     }
-    let ptr = handle as usize as *const CompiledPerlinNoise;
-    unsafe { (*ptr).sample_3d_ex(x, y, z, y_scale, y_max, use_fixed_y != 0) }
+    .unwrap_or(0.0)
 }
 
-/// Fused lock-free, zero-allocation dual-Perlin `NormalNoise.getValue(x, y, z)` evaluation (ABI v4).
+/// Fused lock-free, zero-allocation dual-Perlin `NormalNoise.getValue(x, y, z)` evaluation (ABI v4+).
 /// Evaluates both `first` and `second` octave stacks in a single FFM `critical(false)` call.
 ///
 /// # Safety
-/// `first_handle` and `second_handle` must be live handles returned by `oxidemc_perlin_create` (or `0`).
+/// `first_handle` and `second_handle` must be live generational handles returned by `oxidemc_perlin_create`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxidemc_normal_noise_sample(
     first_handle: u64,
@@ -505,29 +547,28 @@ pub unsafe extern "C" fn oxidemc_normal_noise_sample(
     y: f64,
     z: f64,
 ) -> f64 {
-    if first_handle == 0 || second_handle == 0 {
-        return 0.0;
+    let table = perlin_table();
+    unsafe {
+        table.with_ref(first_handle, |first| {
+            table.with_ref(second_handle, |second| {
+                let d = x * NORMAL_NOISE_INPUT_FACTOR;
+                let e = y * NORMAL_NOISE_INPUT_FACTOR;
+                let f = z * NORMAL_NOISE_INPUT_FACTOR;
+                (first.sample_3d(x, y, z) + second.sample_3d(d, e, f)) * value_factor
+            })
+        })
     }
-    let first = unsafe { &*(first_handle as usize as *const CompiledPerlinNoise) };
-    let second = unsafe { &*(second_handle as usize as *const CompiledPerlinNoise) };
-    let d = x * NORMAL_NOISE_INPUT_FACTOR;
-    let e = y * NORMAL_NOISE_INPUT_FACTOR;
-    let f = z * NORMAL_NOISE_INPUT_FACTOR;
-    (first.sample_3d(x, y, z) + second.sample_3d(d, e, f)) * value_factor
+    .flatten()
+    .unwrap_or(0.0)
 }
 
-/// Release a compiled `PerlinNoise` handle created by `oxidemc_perlin_create`.
+/// Release a compiled `PerlinNoise` handle created by `oxidemc_perlin_create` safely.
 ///
 /// # Safety
-/// `handle` must be `0` or a valid pointer previously returned by `oxidemc_perlin_create` and not yet freed.
+/// Any handle value (including `0`, stale, or already-freed handles) is rejected safely.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxidemc_perlin_free(handle: u64) {
-    if handle != 0 {
-        let ptr = handle as usize as *mut CompiledPerlinNoise;
-        unsafe {
-            drop(Box::from_raw(ptr));
-        }
-    }
+    perlin_table().remove(handle);
 }
 
 // ---------------------------------------------------------------------------
@@ -553,7 +594,11 @@ pub unsafe extern "C" fn oxidemc_blended_noise_create(
     y_factor: f64,
     smear_scale_multiplier: f64,
 ) -> u64 {
-    if present_mask.is_null() || xos.is_null() || yos.is_null() || zos.is_null() || perms.is_null()
+    if !valid_ptr_ro(present_mask)
+        || !valid_ptr_ro(xos)
+        || !valid_ptr_ro(yos)
+        || !valid_ptr_ro(zos)
+        || !valid_ptr_ro(perms)
     {
         return 0;
     }
@@ -575,15 +620,15 @@ pub unsafe extern "C" fn oxidemc_blended_noise_create(
         y_factor,
         smear_scale_multiplier,
     ) {
-        Some(compiled) => Box::into_raw(Box::new(compiled)) as usize as u64,
+        Some(compiled) => blended_table().insert(compiled),
         None => 0,
     }
 }
 
-/// Lock-free fused 40-octave `BlendedNoise.compute(FunctionContext)` evaluation (ABI v5).
+/// Lock-free fused 40-octave `BlendedNoise.compute(FunctionContext)` evaluation (ABI v5+).
 ///
 /// # Safety
-/// `handle` must be a live handle returned by `oxidemc_blended_noise_create` (or `0`).
+/// `handle` must be a live generational handle returned by `oxidemc_blended_noise_create`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxidemc_blended_noise_sample(
     handle: u64,
@@ -591,28 +636,20 @@ pub unsafe extern "C" fn oxidemc_blended_noise_sample(
     block_y: i32,
     block_z: i32,
 ) -> f64 {
-    if handle == 0 {
-        return 0.0;
-    }
-    let ptr = handle as usize as *const CompiledBlendedNoise;
-    unsafe { (*ptr).sample(block_x, block_y, block_z) }
+    unsafe { blended_table().with_ref(handle, |b| b.sample(block_x, block_y, block_z)) }
+        .unwrap_or(0.0)
 }
 
-/// Release a compiled `BlendedNoise` handle.
+/// Release a compiled `BlendedNoise` handle safely.
 ///
 /// # Safety
-/// `handle` must be `0` or a valid pointer from `oxidemc_blended_noise_create` not yet freed.
+/// Any handle value (including `0` or already-freed) is rejected safely.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxidemc_blended_noise_free(handle: u64) {
-    if handle != 0 {
-        let ptr = handle as usize as *mut CompiledBlendedNoise;
-        unsafe {
-            drop(Box::from_raw(ptr));
-        }
-    }
+    blended_table().remove(handle);
 }
 
-/// Compile a multi-octave 2D `PerlinSimplexNoise` into a lock-free native handle (ABI v5).
+/// Compile a multi-octave 2D `PerlinSimplexNoise` into a lock-free native handle (ABI v5+).
 ///
 /// # Safety
 /// All arrays must hold `count` entries (`perms` must hold `count * 256` bytes).
@@ -628,10 +665,10 @@ pub unsafe extern "C" fn oxidemc_perlin_simplex_create(
 ) -> u64 {
     if count == 0
         || count > 64
-        || present_mask.is_null()
-        || xos.is_null()
-        || yos.is_null()
-        || perms.is_null()
+        || !valid_ptr_ro(present_mask)
+        || !valid_ptr_ro(xos)
+        || !valid_ptr_ro(yos)
+        || !valid_ptr_ro(perms)
     {
         return 0;
     }
@@ -649,15 +686,15 @@ pub unsafe extern "C" fn oxidemc_perlin_simplex_create(
         highest_freq_input,
         highest_freq_value,
     ) {
-        Some(compiled) => Box::into_raw(Box::new(compiled)) as usize as u64,
+        Some(compiled) => simplex_table().insert(compiled),
         None => 0,
     }
 }
 
-/// Lock-free multi-octave 2D `PerlinSimplexNoise.getValue(x, z, useNoiseOffsets)` evaluation (ABI v5).
+/// Lock-free multi-octave 2D `PerlinSimplexNoise.getValue(x, z, useNoiseOffsets)` evaluation (ABI v5+).
 ///
 /// # Safety
-/// `handle` must be a live handle returned by `oxidemc_perlin_simplex_create` (or `0`).
+/// `handle` must be a live generational handle returned by `oxidemc_perlin_simplex_create`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxidemc_perlin_simplex_sample(
     handle: u64,
@@ -665,28 +702,20 @@ pub unsafe extern "C" fn oxidemc_perlin_simplex_sample(
     z: f64,
     use_offsets: u8,
 ) -> f64 {
-    if handle == 0 {
-        return 0.0;
-    }
-    let ptr = handle as usize as *const CompiledPerlinSimplexNoise;
-    unsafe { (*ptr).sample_2d(x, z, use_offsets != 0) }
+    unsafe { simplex_table().with_ref(handle, |s| s.sample_2d(x, z, use_offsets != 0)) }
+        .unwrap_or(0.0)
 }
 
-/// Release a compiled `PerlinSimplexNoise` handle.
+/// Release a compiled `PerlinSimplexNoise` handle safely.
 ///
 /// # Safety
-/// `handle` must be `0` or a valid pointer from `oxidemc_perlin_simplex_create` not yet freed.
+/// Any handle value (including `0` or already-freed) is rejected safely.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxidemc_perlin_simplex_free(handle: u64) {
-    if handle != 0 {
-        let ptr = handle as usize as *mut CompiledPerlinSimplexNoise;
-        unsafe {
-            drop(Box::from_raw(ptr));
-        }
-    }
+    simplex_table().remove(handle);
 }
 
-/// Lock-free bit-exact Voronoi `BiomeManager.getBiome` winning corner bitmask (`0..=7`) (ABI v5).
+/// Lock-free bit-exact Voronoi `BiomeManager.getBiome` winning corner bitmask (`0..=7`) (ABI v5+).
 #[unsafe(no_mangle)]
 pub extern "C" fn oxidemc_biome_voronoi_corner(
     biome_zoom_seed: i64,
@@ -695,4 +724,329 @@ pub extern "C" fn oxidemc_biome_voronoi_corner(
     z: i32,
 ) -> i32 {
     voronoi_biome_corner(biome_zoom_seed, x, y, z) as i32
+}
+
+// ---------------------------------------------------------------------------
+// ABI v6 Deep Zero-Copy Chunk-Section & Batch Kernels (Java 22+ critical())
+// ---------------------------------------------------------------------------
+
+/// Decode Minecraft's `SimpleBitStorage` (`long[] data`, `bits`) + tiny per-palette opacity mask
+/// (`byte[] palette_opaque`) directly into Rust's lock-free `WorldOcclusionGrid` in ~1 µs.
+/// Returns `1` on success, `0` on invalid input.
+///
+/// # Safety
+/// `words` must point to `word_len` `u64`s and `palette_opaque` to `palette_len` `u8`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_world_set_section_from_bitstorage(
+    sx: i32,
+    sy: i32,
+    sz: i32,
+    words: *const u64,
+    word_len: usize,
+    bits: u32,
+    palette_opaque: *const u8,
+    palette_len: usize,
+) -> u8 {
+    if !valid_ptr_ro(palette_opaque) || palette_len == 0 || palette_len > 4096 {
+        return 0;
+    }
+    let pal = unsafe { slice::from_raw_parts(palette_opaque, palette_len) };
+    let w = if word_len > 0 && word_len <= 4096 && valid_ptr_ro(words) {
+        unsafe { slice::from_raw_parts(words, word_len) }
+    } else {
+        &[]
+    };
+    u8::from(global_world_grid().set_section_from_bitstorage(sx, sy, sz, w, bits, pal))
+}
+
+/// Count `(non_empty, ticking_blocks, ticking_fluids)` across a 16³ section directly from `SimpleBitStorage`.
+/// Packs result as `non_empty | (ticking_blocks << 16) | (ticking_fluids << 32)`, or `u64::MAX` on error.
+///
+/// # Safety
+/// `words` must point to `word_len` `u64`s and `palette_flags` to `palette_len` `u8`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_count_section_blocks_from_bitstorage(
+    words: *const u64,
+    word_len: usize,
+    bits: u32,
+    palette_flags: *const u8,
+    palette_len: usize,
+) -> u64 {
+    if !valid_ptr_ro(words)
+        || !valid_ptr_ro(palette_flags)
+        || word_len == 0
+        || word_len > 4096
+        || palette_len == 0
+        || palette_len > 4096
+    {
+        return u64::MAX;
+    }
+    let w = unsafe { slice::from_raw_parts(words, word_len) };
+    let flags = unsafe { slice::from_raw_parts(palette_flags, palette_len) };
+    match count_section_blocks_from_bitstorage(w, bits, flags) {
+        Some([non_empty, tick_blk, tick_fld]) => {
+            (non_empty as u64) | ((tick_blk as u64) << 16) | ((tick_fld as u64) << 32)
+        }
+        None => u64::MAX,
+    }
+}
+
+/// Compute local heightmap (`256` bytes, `0` = empty, `1..=16` = `max_y + 1`) from `SimpleBitStorage`.
+/// Returns `1` on success, `0` on invalid input.
+///
+/// # Safety
+/// `words` must hold `word_len` `u64`s, `palette_mask` `palette_len` `u8`s, `out_heights_256` 256 `u8`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_compute_heightmap_from_bitstorage(
+    words: *const u64,
+    word_len: usize,
+    bits: u32,
+    palette_mask: *const u8,
+    palette_len: usize,
+    out_heights_256: *mut u8,
+) -> u8 {
+    if !valid_ptr_ro(words)
+        || !valid_ptr_ro(palette_mask)
+        || !valid_ptr_rw(out_heights_256)
+        || word_len == 0
+        || word_len > 4096
+        || palette_len == 0
+        || palette_len > 4096
+    {
+        return 0;
+    }
+    let w = unsafe { slice::from_raw_parts(words, word_len) };
+    let mask = unsafe { slice::from_raw_parts(palette_mask, palette_len) };
+    let out = unsafe { slice::from_raw_parts_mut(out_heights_256, 256) };
+    let Ok(out_arr): Result<&mut [u8; 256], _> = out.try_into() else {
+        return 0;
+    };
+    u8::from(compute_heightmap_from_bitstorage(w, bits, mask, out_arr))
+}
+
+/// Batch-evaluate 3D `PerlinNoise` across `count` coordinates in one zero-copy `critical(true)` call.
+///
+/// # Safety
+/// `xs`, `ys`, `zs`, `out` must be aligned non-null arrays of length `>= count`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_perlin_sample_batch(
+    handle: u64,
+    xs: *const f64,
+    ys: *const f64,
+    zs: *const f64,
+    count: usize,
+    out: *mut f64,
+) -> usize {
+    if !valid_ptr_ro(xs)
+        || !valid_ptr_ro(ys)
+        || !valid_ptr_ro(zs)
+        || !valid_ptr_rw(out)
+        || count == 0
+        || count > MAX_FFI_BATCH
+    {
+        return 0;
+    }
+    let s_x = unsafe { slice::from_raw_parts(xs, count) };
+    let s_y = unsafe { slice::from_raw_parts(ys, count) };
+    let s_z = unsafe { slice::from_raw_parts(zs, count) };
+    let s_o = unsafe { slice::from_raw_parts_mut(out, count) };
+    unsafe { perlin_table().with_ref(handle, |p| p.sample_3d_batch(s_x, s_y, s_z, s_o)) }
+        .unwrap_or(0)
+}
+
+/// Batch-evaluate fused dual-Perlin `NormalNoise` across `count` coordinates in one FFM call.
+///
+/// # Safety
+/// `xs`, `ys`, `zs`, `out` must be aligned non-null arrays of length `>= count`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn oxidemc_normal_noise_sample_batch(
+    first_handle: u64,
+    second_handle: u64,
+    value_factor: f64,
+    xs: *const f64,
+    ys: *const f64,
+    zs: *const f64,
+    count: usize,
+    out: *mut f64,
+) -> usize {
+    if !valid_ptr_ro(xs)
+        || !valid_ptr_ro(ys)
+        || !valid_ptr_ro(zs)
+        || !valid_ptr_rw(out)
+        || count == 0
+        || count > MAX_FFI_BATCH
+    {
+        return 0;
+    }
+    let s_x = unsafe { slice::from_raw_parts(xs, count) };
+    let s_y = unsafe { slice::from_raw_parts(ys, count) };
+    let s_z = unsafe { slice::from_raw_parts(zs, count) };
+    let s_o = unsafe { slice::from_raw_parts_mut(out, count) };
+    let table = perlin_table();
+    unsafe {
+        table.with_ref(first_handle, |first| {
+            table.with_ref(second_handle, |second| {
+                first.sample_normal_batch(second, value_factor, s_x, s_y, s_z, s_o)
+            })
+        })
+    }
+    .flatten()
+    .unwrap_or(0)
+}
+
+/// Batch-evaluate 40-octave `BlendedNoise.fillArray` across `count` block coords in one FFM call.
+///
+/// # Safety
+/// `bxs`, `bys`, `bzs`, `out` must be aligned non-null arrays of length `>= count`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_blended_noise_sample_batch(
+    handle: u64,
+    bxs: *const i32,
+    bys: *const i32,
+    bzs: *const i32,
+    count: usize,
+    out: *mut f64,
+) -> usize {
+    if !valid_ptr_ro(bxs)
+        || !valid_ptr_ro(bys)
+        || !valid_ptr_ro(bzs)
+        || !valid_ptr_rw(out)
+        || count == 0
+        || count > MAX_FFI_BATCH
+    {
+        return 0;
+    }
+    let s_x = unsafe { slice::from_raw_parts(bxs, count) };
+    let s_y = unsafe { slice::from_raw_parts(bys, count) };
+    let s_z = unsafe { slice::from_raw_parts(bzs, count) };
+    let s_o = unsafe { slice::from_raw_parts_mut(out, count) };
+    unsafe { blended_table().with_ref(handle, |b| b.sample_batch(s_x, s_y, s_z, s_o)) }.unwrap_or(0)
+}
+
+/// Batch-evaluate 2D `PerlinSimplexNoise` across `count` coordinates in one FFM call.
+///
+/// # Safety
+/// `xs`, `zs`, `out` must be aligned non-null arrays of length `>= count`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_perlin_simplex_sample_batch(
+    handle: u64,
+    xs: *const f64,
+    zs: *const f64,
+    use_offsets: u8,
+    count: usize,
+    out: *mut f64,
+) -> usize {
+    if !valid_ptr_ro(xs)
+        || !valid_ptr_ro(zs)
+        || !valid_ptr_rw(out)
+        || count == 0
+        || count > MAX_FFI_BATCH
+    {
+        return 0;
+    }
+    let s_x = unsafe { slice::from_raw_parts(xs, count) };
+    let s_z = unsafe { slice::from_raw_parts(zs, count) };
+    let s_o = unsafe { slice::from_raw_parts_mut(out, count) };
+    unsafe {
+        simplex_table().with_ref(handle, |s| {
+            s.sample_2d_batch(s_x, s_z, use_offsets != 0, s_o)
+        })
+    }
+    .unwrap_or(0)
+}
+
+/// Batch-evaluate Voronoi biome corners (`0..=7`) across `count` block coordinates in one FFM call.
+///
+/// # Safety
+/// `xs`, `ys`, `zs`, `out_corners` must be aligned non-null arrays of length `>= count`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_biome_voronoi_corners_batch(
+    biome_zoom_seed: i64,
+    xs: *const i32,
+    ys: *const i32,
+    zs: *const i32,
+    count: usize,
+    out_corners: *mut u8,
+) -> usize {
+    if !valid_ptr_ro(xs)
+        || !valid_ptr_ro(ys)
+        || !valid_ptr_ro(zs)
+        || !valid_ptr_rw(out_corners)
+        || count == 0
+        || count > MAX_FFI_BATCH
+    {
+        return 0;
+    }
+    let s_x = unsafe { slice::from_raw_parts(xs, count) };
+    let s_y = unsafe { slice::from_raw_parts(ys, count) };
+    let s_z = unsafe { slice::from_raw_parts(zs, count) };
+    let s_o = unsafe { slice::from_raw_parts_mut(out_corners, count) };
+    voronoi_biome_corners_batch(biome_zoom_seed, s_x, s_y, s_z, s_o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_handles_reject_forged_and_double_free_safely() {
+        assert_eq!(oxidemc_abi_version(), 6);
+        unsafe {
+            assert_eq!(oxidemc_perlin_sample(0xDEAD_BEEF_1234, 1.0, 2.0, 3.0), 0.0);
+            assert_eq!(oxidemc_blended_noise_sample(0xCAFE_BABE, 1, 64, 1), 0.0);
+            assert_eq!(oxidemc_perlin_simplex_sample(999_999, 1.0, 2.0, 1), 0.0);
+            oxidemc_perlin_free(0xDEAD_BEEF_1234);
+            oxidemc_blended_noise_free(0xCAFE_BABE);
+            oxidemc_perlin_simplex_free(999_999);
+        }
+    }
+
+    #[test]
+    fn ffi_v6_batch_and_bitstorage_kernels_work_end_to_end() {
+        let mut perms = [0u8; 256];
+        for (i, slot) in perms.iter_mut().enumerate() {
+            *slot = ((i * 37 + 11) & 255) as u8;
+        }
+        let mask = [1u8];
+        let amps = [1.0f64];
+        let xos = [10.0f64];
+        let yos = [20.0f64];
+        let zos = [30.0f64];
+        unsafe {
+            let h = oxidemc_perlin_create(
+                1,
+                mask.as_ptr(),
+                amps.as_ptr(),
+                xos.as_ptr(),
+                yos.as_ptr(),
+                zos.as_ptr(),
+                perms.as_ptr(),
+                0.5,
+                1.0,
+            );
+            assert_ne!(h, 0);
+            let xs = [1.2, 2.3, 3.4, 4.5];
+            let ys = [64.0, 65.0, 66.0, 67.0];
+            let zs = [-1.5, -2.5, -3.5, -4.5];
+            let mut out = [0.0f64; 4];
+            let n = oxidemc_perlin_sample_batch(
+                h,
+                xs.as_ptr(),
+                ys.as_ptr(),
+                zs.as_ptr(),
+                4,
+                out.as_mut_ptr(),
+            );
+            assert_eq!(n, 4);
+            for i in 0..4 {
+                assert_eq!(
+                    out[i].to_bits(),
+                    oxidemc_perlin_sample(h, xs[i], ys[i], zs[i]).to_bits()
+                );
+            }
+            oxidemc_perlin_free(h);
+            assert_eq!(oxidemc_perlin_sample(h, 1.2, 64.0, -1.5), 0.0);
+        }
+    }
 }

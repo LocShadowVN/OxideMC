@@ -236,13 +236,22 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 row![
                     avatar_widget,
                     column![
-                        row![text(&acc.username).size(16).color(p.text), type_badge]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
+                        row![
+                            text(&acc.username)
+                                .size(15)
+                                .color(p.text)
+                                .wrapping(text::Wrapping::WordOrGlyph),
+                            type_badge
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .wrap()
+                        .vertical_spacing(4),
                         text(format!("UUID: {}", acc.uuid))
                             .font(Font::MONOSPACE)
                             .size(11)
-                            .color(p.text_muted),
+                            .color(p.text_muted)
+                            .wrapping(text::Wrapping::WordOrGlyph),
                     ]
                     .spacing(4)
                     .width(Length::Fill),
@@ -253,6 +262,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             )
             .padding(14)
             .width(Length::Fill)
+            .clip(true)
             .style(card_style(p));
 
             acc_list = acc_list.push(card);

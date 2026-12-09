@@ -1,6 +1,6 @@
 package dev.oxidemc.companion.mixin;
 
-import dev.oxidemc.bridge.OxideNativeBridge;
+import dev.oxidemc.bridge.OxideFastHandles;
 import dev.oxidemc.companion.OxideCompanionMod;
 import dev.oxidemc.companion.OxideMetrics;
 import net.minecraft.core.BlockPos;
@@ -15,8 +15,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Bit-exact Rust Voronoi biome zoom for `BiomeManager.getBiome(BlockPos)` (ABI v5).
- * Automatically yields to Lithium if loaded; accelerates foliage/water/chunk biome lookups otherwise.
+ * Bit-exact Rust Voronoi biome zoom for `BiomeManager.getBiome(BlockPos)` via C2 constant-folded
+ * `OxideFastHandles` (`Linker.Option.critical(false)`), yielding automatically to Lithium if loaded.
  */
 @Mixin(targets = "net.minecraft.world.level.biome.BiomeManager", remap = false)
 public abstract class RustBiomeVoronoiMixin {
@@ -35,18 +35,14 @@ public abstract class RustBiomeVoronoiMixin {
         require = 0
     )
     private void oxide$rustVoronoiBiome(BlockPos pos, CallbackInfoReturnable<Holder<Biome>> cir) {
-        if (pos == null) {
-            return;
-        }
-        OxideNativeBridge bridge = OxideCompanionMod.bridge();
-        if (bridge == null) {
+        if (pos == null || !OxideCompanionMod.isFastReady()) {
             return;
         }
         try {
             int bx = pos.getX();
             int by = pos.getY();
             int bz = pos.getZ();
-            int corner = bridge.biomeVoronoiCorner(this.biomeZoomSeed, bx, by, bz);
+            int corner = OxideFastHandles.biomeVoronoiCorner(this.biomeZoomSeed, bx, by, bz);
             int qx = ((bx - 2) >> 2) + ((corner & 4) != 0 ? 1 : 0);
             int qy = ((by - 2) >> 2) + ((corner & 2) != 0 ? 1 : 0);
             int qz = ((bz - 2) >> 2) + ((corner & 1) != 0 ? 1 : 0);

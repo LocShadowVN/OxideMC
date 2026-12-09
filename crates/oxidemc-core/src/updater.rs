@@ -185,13 +185,12 @@ pub async fn download_update_installer(
     }
 
     // Fetch & parse expected SHA-256 BEFORE downloading so tampered/unlisted packages are rejected closed
-    let sums_body = http
-        .get(sums_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    let sums_resp = http.get(sums_url).send().await?.error_for_status()?;
+    crate::security::validate_https_url(
+        sums_resp.url().as_str(),
+        Some(crate::security::TRUSTED_UPDATER_HOSTS),
+    )?;
+    let sums_body = sums_resp.text().await?;
     let expected_sha256 = parse_sha256_for_file(&sums_body, name).ok_or_else(|| {
         CoreError::InvalidState(format!(
             "Installer '{name}' is missing from SHA256SUMS.txt — refusing unverified update."
@@ -390,14 +389,7 @@ pub async fn install_update_and_restart(
     #[cfg(target_os = "windows")]
     {
         if fname.ends_with(".exe") {
-            // Inno Setup package has CloseApplications=yes and auto-launches oxidemc.exe post-install.
-            // Exiting this process immediately releases binary/DLL locks so the silent install replaces them cleanly.
-            std::process::Command::new(installer_path)
-                .args(["/SILENT", "/CLOSEAPPLICATIONS"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
+            launch_windows_self_updater_handoff(installer_path)?;
             return Ok(UpdateInstallOutcome::Restarting(format!(
                 "Installing {fname} — OxideMC will restart automatically..."
             )));
@@ -500,15 +492,122 @@ pub fn launch_update_installer(installer_path: &Path) -> CoreResult<String> {
 }
 
 fn parse_sha256_for_file(sums_body: &str, filename: &str) -> Option<String> {
-    for line in sums_body.lines() {
+    for raw_line in sums_body.lines() {
+        let line = raw_line.trim_start_matches('\u{feff}').trim();
+        if line.is_empty() {
+            continue;
+        }
         let mut parts = line.split_whitespace();
-        let hash = parts.next()?;
-        let name = parts.next()?;
-        if name.trim_start_matches('*') == filename && hash.len() == 64 {
-            return Some(hash.to_string());
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        if name.trim_start_matches('*') == filename
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(hash.to_ascii_lowercase());
         }
     }
     None
+}
+
+/// Cross-platform helper returning the PowerShell updater handoff script used on Windows.
+/// Reads every path from environment variables (zero shell/quote injection even for Unicode paths or spaces)
+/// and avoids assigning to PowerShell automatic variables.
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_updater_ps1() -> &'static str {
+    concat!(
+        "$ParentPid = [int]$env:OXIDE_PARENT_PID\r\n",
+        "$InstallerPath = $env:OXIDE_INSTALLER\r\n",
+        "$AppDir = $env:OXIDE_APP_DIR\r\n",
+        "$NeedAdmin = $env:OXIDE_ELEVATE\r\n",
+        "if ($ParentPid -gt 0) {\r\n",
+        "  try { Wait-Process -Id $ParentPid -Timeout 15 -ErrorAction SilentlyContinue } catch {}\r\n",
+        "}\r\n",
+        "Start-Sleep -Milliseconds 350\r\n",
+        "$InstallArgs = @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS')\r\n",
+        "if (-not [string]::IsNullOrWhiteSpace($AppDir)) {\r\n",
+        "  $InstallArgs += ('/DIR=\"' + $AppDir + '\"')\r\n",
+        "}\r\n",
+        "$Proc = $null\r\n",
+        "try {\r\n",
+        "  if ($NeedAdmin -eq '1') {\r\n",
+        "    $Proc = Start-Process -FilePath $InstallerPath -ArgumentList $InstallArgs -Verb RunAs -Wait -PassThru\r\n",
+        "  } else {\r\n",
+        "    $Proc = Start-Process -FilePath $InstallerPath -ArgumentList $InstallArgs -Wait -PassThru\r\n",
+        "  }\r\n",
+        "} catch {\r\n",
+        "  # Fallback to UAC elevation if Inno Setup still requested admin rights (ERROR_ELEVATION_REQUIRED)\r\n",
+        "  try {\r\n",
+        "    $Proc = Start-Process -FilePath $InstallerPath -ArgumentList $InstallArgs -Verb RunAs -Wait -PassThru\r\n",
+        "  } catch {}\r\n",
+        "}\r\n",
+        "$ExePath = if (-not [string]::IsNullOrWhiteSpace($AppDir)) { Join-Path $AppDir 'oxidemc.exe' } else { '' }\r\n",
+        "if ($Proc -and $Proc.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($ExePath) -and (Test-Path $ExePath)) {\r\n",
+        "  Start-Sleep -Milliseconds 250\r\n",
+        "  Start-Process -FilePath $ExePath\r\n",
+        "}\r\n",
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn is_dir_writable_without_elevation(dir: &Path) -> bool {
+    let probe = dir.join(format!(".oxidemc-write-probe-{}.tmp", std::process::id()));
+    match std::fs::File::create(&probe) {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Spawn a detached hidden PowerShell updater handoff on Windows so:
+/// 1. The current `oxidemc.exe` exits FIRST (releasing `.exe` & `oxidemc_native.dll` locks cleanly).
+/// 2. UAC elevation (`-Verb RunAs`) is used cleanly whenever installed under `Program Files`, avoiding `os error 740`.
+/// 3. `oxidemc.exe` auto-relaunches reliably after Inno Setup exits with code 0.
+#[cfg(target_os = "windows")]
+fn launch_windows_self_updater_handoff(installer_path: &Path) -> CoreResult<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    let app_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default();
+    let needs_admin =
+        !app_dir.as_os_str().is_empty() && !is_dir_writable_without_elevation(&app_dir);
+
+    let script_dir = installer_path.parent().unwrap_or_else(|| Path::new("."));
+    let script_path = script_dir.join("oxidemc-apply-update.ps1");
+    crate::security::write_file_atomic(&script_path, build_windows_updater_ps1().as_bytes())?;
+
+    std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
+        .env("OXIDE_PARENT_PID", std::process::id().to_string())
+        .env("OXIDE_INSTALLER", installer_path)
+        .env("OXIDE_APP_DIR", &app_dir)
+        .env("OXIDE_ELEVATE", if needs_admin { "1" } else { "0" })
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .spawn()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -530,9 +629,23 @@ mod tests {
         let body = format!("{hash}  oxidemc_0.4.0_amd64.deb\n");
         assert_eq!(
             parse_sha256_for_file(&body, "oxidemc_0.4.0_amd64.deb"),
-            Some(hash)
+            Some(hash.clone())
         );
         assert_eq!(parse_sha256_for_file(&body, "other.deb"), None);
+        // Handles UTF-8 BOM, CRLF, and rejects non-hex garbage
+        let win_body = format!("\u{feff}{hash} *oxidemc-0.9.0-windows-x86_64-setup.exe\r\n");
+        assert_eq!(
+            parse_sha256_for_file(&win_body, "oxidemc-0.9.0-windows-x86_64-setup.exe"),
+            Some(hash)
+        );
+        let bad_hex = format!("{}  oxidemc.exe\n", "z".repeat(64));
+        assert_eq!(parse_sha256_for_file(&bad_hex, "oxidemc.exe"), None);
+
+        // Ensure Windows PowerShell handoff script passes paths safely via env vars
+        let ps1 = build_windows_updater_ps1();
+        assert!(ps1.contains("$env:OXIDE_INSTALLER"));
+        assert!(ps1.contains("Wait-Process"));
+        assert!(ps1.contains("-Verb RunAs"));
     }
 
     #[test]

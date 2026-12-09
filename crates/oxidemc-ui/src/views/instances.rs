@@ -40,7 +40,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 "Quản lý phiên bản Minecraft, mod, thế giới và JVM. Kéo-thả .mrpack, .jar hoặc .zip trực tiếp vào cửa sổ."
             ))
             .size(12)
-            .color(p.text_muted),
+            .color(p.text_muted)
+            .wrapping(text::Wrapping::WordOrGlyph),
         ]
         .spacing(3)
         .width(Length::Fill),
@@ -137,7 +138,11 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 active_rail,
                 column![
                     row![
-                        text(&inst.name).size(14).color(p.text).width(Length::Fill),
+                        text(&inst.name)
+                            .size(13)
+                            .color(p.text)
+                            .wrapping(text::Wrapping::WordOrGlyph)
+                            .width(Length::Fill),
                         if is_running {
                             pill(i18n.t("LIVE", "CHẠY"), p.accent_soft, p.accent)
                         } else {
@@ -196,9 +201,10 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         .spacing(10)
         .height(Length::Fill),
     )
-    .width(Length::Fixed(288.0))
+    .width(Length::Fixed(246.0))
     .height(Length::Fill)
     .padding(12)
+    .clip(true)
     .style(card_style(p));
 
     let right_panel: Element<'a, Message> = if let Some(inst) = app.selected_instance() {
@@ -276,14 +282,14 @@ fn create_instance_card<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Messag
         Some(app.new_inst_loader),
         Message::NewInstLoaderSelected,
     )
-    .width(Length::Fixed(160.0));
+    .width(Length::Fixed(158.0));
 
     let version_picker = pick_list(
         mc_versions,
         Some(app.new_inst_mc_version.clone()),
         Message::NewInstVersionSelected,
     )
-    .width(Length::Fixed(130.0));
+    .width(Length::Fixed(122.0));
 
     let loader_ver_widget: Element<'a, Message> = if app.new_inst_loader == ModLoader::Vanilla {
         text(i18n.t("No loader needed", "Không cần Loader"))
@@ -301,7 +307,7 @@ fn create_instance_card<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Messag
             app.new_inst_loader_version.clone(),
             Message::NewInstLoaderVerSelected,
         )
-        .width(Length::Fixed(150.0))
+        .width(Length::Fixed(140.0))
         .into()
     };
 
@@ -324,23 +330,24 @@ fn create_instance_card<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Messag
                 .padding([9, 11])
                 .width(Length::Fill),
                 version_picker,
-                loader_picker,
-                loader_ver_widget,
             ]
             .spacing(10)
             .align_y(Alignment::Center),
             row![
+                loader_picker,
+                loader_ver_widget,
                 toggler(app.show_snapshots)
                     .label(i18n.t("Show Snapshots", "Hiện bản Snapshot"))
                     .on_toggle(Message::ToggleShowSnapshots),
-                container("").width(Length::Fill),
                 button(text(i18n.t("Create Instance", "Tạo Instance")).size(13))
                     .padding([8, 18])
                     .style(primary_button(p))
                     .on_press(Message::CreateInstanceSubmit),
             ]
+            .spacing(10)
             .align_y(Alignment::Center)
-            .spacing(12),
+            .wrap()
+            .vertical_spacing(8),
             divider(p),
             row![
                 text_input(
@@ -422,26 +429,46 @@ fn instance_detail_panel<'a>(
             .on_press(Message::LaunchInstance(inst.id.clone()))
     };
 
-    let hero = row![
-        column![
-            row![
-                text(&inst.name).size(21).color(p.text),
-                neutral_tag(format!("MC {}", inst.mc_version), p),
-                neutral_tag(
-                    format!(
-                        "{}{}",
-                        inst.loader.display_name(),
-                        inst.loader_version
-                            .as_deref()
-                            .map(|v| format!(" {v}"))
-                            .unwrap_or_default()
-                    ),
-                    p
+    let hero = column![
+        row![
+            text(&inst.name)
+                .size(20)
+                .color(p.text)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .width(Length::Fill),
+            button(
+                text(if app.show_edit_instance {
+                    i18n.t("Hide Edit", "Ẩn sửa")
+                } else {
+                    i18n.t("Edit", "Sửa")
+                })
+                .size(12)
+            )
+            .padding([7, 11])
+            .style(ghost_button(p))
+            .on_press(Message::ToggleEditInstance),
+            button(text(i18n.t("Folder", "Thư mục")).size(12))
+                .padding([7, 11])
+                .style(ghost_button(p))
+                .on_press(Message::OpenInstanceFolder(inst.id.clone())),
+            play_btn,
+        ]
+        .align_y(Alignment::Center)
+        .spacing(6),
+        row![
+            neutral_tag(format!("MC {}", inst.mc_version), p),
+            neutral_tag(
+                format!(
+                    "{}{}",
+                    inst.loader.display_name(),
+                    inst.loader_version
+                        .as_deref()
+                        .map(|v| format!(" {v}"))
+                        .unwrap_or_default()
                 ),
-                rust_tag,
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+                p
+            ),
+            rust_tag,
             text(format!(
                 "{}: {} {}  ·  RAM: {}–{} MB",
                 i18n.t("Playtime", "Đã chơi"),
@@ -453,32 +480,17 @@ fn instance_detail_panel<'a>(
             .size(12)
             .color(p.text_muted),
         ]
-        .spacing(5)
-        .width(Length::Fill),
-        button(
-            text(if app.show_edit_instance {
-                i18n.t("Hide Edit", "Ẩn sửa")
-            } else {
-                i18n.t("Edit", "Sửa")
-            })
-            .size(12)
-        )
-        .padding([8, 12])
-        .style(ghost_button(p))
-        .on_press(Message::ToggleEditInstance),
-        button(text(i18n.t("Folder", "Thư mục")).size(12))
-            .padding([8, 12])
-            .style(ghost_button(p))
-            .on_press(Message::OpenInstanceFolder(inst.id.clone())),
-        play_btn,
+        .spacing(7)
+        .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(6),
     ]
-    .align_y(Alignment::Center)
     .spacing(8);
 
-    // Tidy 2-tier action toolbar (never overflows narrow widths)
+    // Responsive wrapping action toolbar (never overflows narrow frames)
     let primary_actions = row![
         button(text(i18n.t("Add Mods", "Thêm Mod")).size(12))
-            .padding([7, 12])
+            .padding([7, 11])
             .style(secondary_button(p))
             .on_press(Message::JumpToModrinthForInstance),
         button(
@@ -489,7 +501,7 @@ fn instance_detail_panel<'a>(
             })
             .size(12)
         )
-        .padding([7, 12])
+        .padding([7, 11])
         .style(secondary_button(p))
         .on_press(Message::ApplyOxideBoostStack(inst.id.clone())),
         button(
@@ -500,7 +512,7 @@ fn instance_detail_panel<'a>(
             })
             .size(12)
         )
-        .padding([7, 12])
+        .padding([7, 11])
         .style(secondary_button(p))
         .on_press(Message::UpdateInstanceMods(inst.id.clone())),
         button(
@@ -511,25 +523,26 @@ fn instance_detail_panel<'a>(
             })
             .size(12)
         )
-        .padding([7, 12])
+        .padding([7, 11])
         .style(secondary_button(p))
         .on_press(Message::RepairInstance(inst.id.clone())),
-        container("").width(Length::Fill),
         button(text(i18n.t("Backup", "Sao lưu")).size(12))
-            .padding([7, 11])
+            .padding([7, 10])
             .style(ghost_button(p))
             .on_press(Message::BackupInstanceWorlds(inst.id.clone())),
         button(text(i18n.t("Export", "Xuất .mrpack")).size(12))
-            .padding([7, 11])
+            .padding([7, 10])
             .style(ghost_button(p))
             .on_press(Message::ExportInstanceMrpack(inst.id.clone())),
         button(text(i18n.t("Duplicate", "Nhân bản")).size(12))
-            .padding([7, 11])
+            .padding([7, 10])
             .style(ghost_button(p))
             .on_press(Message::DuplicateInstance(inst.id.clone())),
     ]
     .spacing(6)
-    .align_y(Alignment::Center);
+    .align_y(Alignment::Center)
+    .wrap()
+    .vertical_spacing(6);
 
     let confirm_del = app.confirm_delete_instance.as_deref() == Some(inst.id.as_str());
     let delete_strip: Element<'a, Message> = if confirm_del {
@@ -578,13 +591,17 @@ fn instance_detail_panel<'a>(
                             Some(app.edit_inst_mc_version.clone()),
                             Message::EditInstVersionSelected
                         )
-                        .width(Length::Fixed(125.0)),
+                        .width(Length::Fixed(118.0)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    row![
                         pick_list(
                             ModLoader::SUPPORTED,
                             Some(app.edit_inst_loader),
                             Message::EditInstLoaderSelected
                         )
-                        .width(Length::Fixed(145.0)),
+                        .width(Length::Fixed(148.0)),
                         text_input(
                             i18n.t("Loader ver (auto)", "Loader (tự động)"),
                             &app.edit_inst_loader_version
@@ -592,7 +609,7 @@ fn instance_detail_panel<'a>(
                         .on_input(Message::EditInstLoaderVerChanged)
                         .style(input_style(p))
                         .padding([7, 10])
-                        .width(Length::Fixed(125.0)),
+                        .width(Length::Fill),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -604,20 +621,21 @@ fn instance_detail_panel<'a>(
                             .on_input(Message::EditInstWidthChanged)
                             .style(input_style(p))
                             .padding([6, 8])
-                            .width(Length::Fixed(96.0)),
+                            .width(Length::Fixed(86.0)),
                         text("×").size(12).color(p.text_muted),
                         text_input("720", &app.edit_inst_height)
                             .on_input(Message::EditInstHeightChanged)
                             .style(input_style(p))
                             .padding([6, 8])
-                            .width(Length::Fixed(96.0)),
+                            .width(Length::Fixed(86.0)),
                         toggler(app.edit_inst_fullscreen)
                             .label(i18n.t("Fullscreen", "Toàn màn hình"))
                             .on_toggle(Message::EditInstFullscreenToggled),
-                        container("").width(Length::Fill),
                     ]
                     .spacing(8)
-                    .align_y(Alignment::Center),
+                    .align_y(Alignment::Center)
+                    .wrap()
+                    .vertical_spacing(6),
                     row![
                         text_input(
                             i18n.t(
@@ -652,18 +670,25 @@ fn instance_detail_panel<'a>(
     // Compact collapsible OxideBoost + RAM/JVM card
     let mut jvm_col = column![
         row![
-            toggler(inst.oxide_boost)
-                .label(i18n.t(
-                    "OxideBoost Runtime (Java 22+ Rust FFM · Compact Headers · GPU Threading)",
-                    "OxideBoost Runtime (Mod Rust cho Java 22+ · Compact Headers · GPU Threading)"
+            column![
+                toggler(inst.oxide_boost)
+                    .label("OxideBoost Runtime")
+                    .on_toggle(Message::ToggleInstanceOxideBoost),
+                text(i18n.t(
+                    "Java 22+ Rust FFM Engine · Tuned G1GC · Compact Headers · GPU Threading",
+                    "Mod Rust FFM cho Java 22+ · G1GC tối ưu · Compact Headers · GPU Threading"
                 ))
-                .on_toggle(Message::ToggleInstanceOxideBoost),
-            container("").width(Length::Fill),
+                .size(11)
+                .color(p.text_muted)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
             button(
                 text(if app.show_jvm_config {
                     i18n.t("Hide RAM / JVM", "Ẩn RAM / JVM")
                 } else {
-                    i18n.t("RAM / JVM", "Cấu hình RAM / JVM")
+                    i18n.t("RAM / JVM", "RAM / JVM")
                 })
                 .size(12)
             )
@@ -687,7 +712,8 @@ fn instance_detail_panel<'a>(
                         app.edit_inst_min_ram
                     ))
                     .size(12)
-                    .color(p.text_secondary),
+                    .color(p.text_secondary)
+                    .width(Length::Fixed(145.0)),
                     slider(
                         512..=8192,
                         app.edit_inst_min_ram,
@@ -695,13 +721,20 @@ fn instance_detail_panel<'a>(
                     )
                     .step(256u32)
                     .width(Length::Fill),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .push(
+                row![
                     text(format!(
                         "{}: {} MB",
                         i18n.t("Max RAM", "RAM tối đa"),
                         app.edit_inst_max_ram
                     ))
                     .size(12)
-                    .color(p.text_secondary),
+                    .color(p.text_secondary)
+                    .width(Length::Fixed(145.0)),
                     slider(
                         1024..=16384,
                         app.edit_inst_max_ram,
@@ -750,7 +783,6 @@ fn instance_detail_panel<'a>(
 
     let content_tabs = row![
         segmented_tabs,
-        container("").width(Length::Fill),
         if app.instance_sub_tab == InstanceSubTab::Worlds {
             Element::from(
                 text(format!(
@@ -772,12 +804,14 @@ fn instance_detail_panel<'a>(
                 .on_input(Message::ModFilterChanged)
                 .style(input_style(p))
                 .padding([6, 10])
-                .width(Length::Fixed(220.0)),
+                .width(Length::Fixed(190.0)),
             )
         },
     ]
     .spacing(10)
-    .align_y(Alignment::Center);
+    .align_y(Alignment::Center)
+    .wrap()
+    .vertical_spacing(8);
 
     let mut files_col = column![].spacing(6).width(Length::Fill);
     if app.instance_sub_tab == InstanceSubTab::Worlds {
@@ -918,10 +952,14 @@ fn instance_detail_panel<'a>(
             let item_row = container(
                 row![
                     column![
-                        text(title_text).size(13).color(p.text),
+                        text(title_text)
+                            .size(13)
+                            .color(p.text)
+                            .wrapping(text::Wrapping::WordOrGlyph),
                         text(format!("{} · {}", f.filename, format_bytes(f.size_bytes)))
                             .size(11)
-                            .color(p.text_muted),
+                            .color(p.text_muted)
+                            .wrapping(text::Wrapping::WordOrGlyph),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
@@ -993,9 +1031,10 @@ fn instance_detail_panel<'a>(
         .push(scrollable(files_col).height(Length::Fill));
 
     container(detail_col)
-        .padding(20)
+        .padding(18)
         .width(Length::Fill)
         .height(Length::Fill)
+        .clip(true)
         .style(card_style(p))
         .into()
 }

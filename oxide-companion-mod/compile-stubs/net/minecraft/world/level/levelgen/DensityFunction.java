@@ -6,4 +6,8 @@ public interface DensityFunction {
         int blockY();
         int blockZ();
     }
+
+    interface ContextProvider {
+        FunctionContext forIndex(int index);
+    }
 }

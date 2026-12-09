@@ -14,9 +14,10 @@ pub mod biome;
 pub mod ffi;
 pub mod frustum;
 pub mod greedy_mesh;
+pub mod handles;
 pub mod morton;
 pub mod noise;
 pub mod occlusion;
 pub mod palette;
 
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;

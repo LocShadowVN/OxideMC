@@ -19,6 +19,10 @@ fn main() -> iced::Result {
         .title(OxideApp::title)
         .theme(OxideApp::theme)
         .subscription(OxideApp::subscription)
-        .window_size(Size::new(1240.0, 780.0))
+        .window(iced::window::Settings {
+            size: Size::new(1240.0, 780.0),
+            min_size: Some(Size::new(960.0, 620.0)),
+            ..Default::default()
+        })
         .run()
 }

@@ -115,7 +115,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             pick_list(sort_options, selected_sort, |item| {
                 Message::ModrinthSortChanged(item.value)
             })
-            .width(Length::Fixed(185.0)),
+            .width(Length::Fixed(165.0)),
             button(
                 text(if app.modrinth_loading {
                     i18n.t("Searching...", "Đang tìm...")
@@ -124,15 +124,14 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 })
                 .size(14)
             )
-            .padding([10, 18])
+            .padding([10, 16])
             .style(primary_button(p))
             .on_press(Message::ModrinthSearchSubmit),
         ]
-        .spacing(10)
+        .spacing(8)
         .align_y(Alignment::Center),
         row![
             type_tabs,
-            container("").width(Length::Fill),
             toggler(app.modrinth_filter_instance)
                 .label(i18n.t(
                     "Match selected Instance MC Version & Loader",
@@ -141,12 +140,14 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 .on_toggle(Message::ModrinthFilterByInstanceToggled),
         ]
         .align_y(Alignment::Center)
-        .spacing(12),
+        .spacing(12)
+        .wrap()
+        .vertical_spacing(8),
     ]
     .spacing(10);
 
     if matches!(app.modrinth_type, ProjectType::Mod | ProjectType::Modpack) {
-        search_col = search_col.push(cat_row);
+        search_col = search_col.push(cat_row.wrap().vertical_spacing(6));
     }
 
     let search_bar = container(search_col)
@@ -374,7 +375,10 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     thumb,
                     column![
                         row![
-                            text(&hit.title).size(15).color(p.text),
+                            text(&hit.title)
+                                .size(15)
+                                .color(p.text)
+                                .wrapping(text::Wrapping::WordOrGlyph),
                             text(format!("{} {}", i18n.t("by", "bởi"), hit.author))
                                 .size(12)
                                 .color(p.text_muted),
@@ -388,19 +392,25 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                             ),
                         ]
                         .spacing(8)
-                        .align_y(Alignment::Center),
-                        text(&hit.description).size(12).color(p.text_secondary),
-                        cats_row,
+                        .align_y(Alignment::Center)
+                        .wrap()
+                        .vertical_spacing(4),
+                        text(&hit.description)
+                            .size(12)
+                            .color(p.text_secondary)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                        cats_row.wrap().vertical_spacing(4),
                     ]
                     .spacing(6)
                     .width(Length::Fill),
                     right_actions,
                 ]
-                .spacing(14)
+                .spacing(12)
                 .align_y(Alignment::Center),
             )
             .padding([14, 16])
             .width(Length::Fill)
+            .clip(true)
             .style(card_style(p));
 
             results_col = results_col.push(card);

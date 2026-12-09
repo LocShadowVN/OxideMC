@@ -918,20 +918,41 @@ async fn resolve_java_for_launch(
     if let Some(p) = &instance.java_path
         && p.exists()
     {
-        let major = crate::java::probe_java_version(p)
-            .map(|(m, _)| m)
-            .unwrap_or(required_major);
+        let p_owned = p.clone();
+        let major = tokio::task::spawn_blocking(move || {
+            crate::java::probe_java_version(&p_owned)
+                .map(|(m, _)| m)
+                .unwrap_or(required_major)
+        })
+        .await
+        .unwrap_or(required_major);
         return Ok((p.clone(), major));
     }
     if let Some(p) = &config.custom_java_path
         && p.exists()
     {
-        let major = crate::java::probe_java_version(p)
-            .map(|(m, _)| m)
-            .unwrap_or(required_major);
+        let p_owned = p.clone();
+        let major = tokio::task::spawn_blocking(move || {
+            crate::java::probe_java_version(&p_owned)
+                .map(|(m, _)| m)
+                .unwrap_or(required_major)
+        })
+        .await
+        .unwrap_or(required_major);
         return Ok((p.clone(), major));
     }
-    let discovered = discover_java_runtimes(&paths.runtimes_dir());
+    // O(1) fast path: check launcher-managed portable Temurin matching `required_major` directly
+    // without spawning `java -version` across every JVM on the host OS.
+    let managed_dir = paths
+        .runtimes_dir()
+        .join(format!("temurin-{required_major}"));
+    if let Some(fast_bin) = crate::java::find_java_bin_under(&managed_dir) {
+        return Ok((fast_bin, required_major));
+    }
+    let runtimes_dir = paths.runtimes_dir();
+    let discovered = tokio::task::spawn_blocking(move || discover_java_runtimes(&runtimes_dir))
+        .await
+        .unwrap_or_default();
     if let Some(best) = select_best_java(&discovered, required_major) {
         return Ok((best.path, best.major_version));
     }
@@ -1195,6 +1216,11 @@ fn extract_natives_jar(jar_path: &Path, natives_dir: &Path) -> CoreResult<()> {
     }
     let file = std::fs::File::open(jar_path)?;
     let mut archive = zip::ZipArchive::new(file)?;
+    if archive.len() > crate::security::MAX_ARCHIVE_ENTRIES {
+        return Err(CoreError::InvalidState(
+            "Natives archive exceeded maximum entry limit".to_string(),
+        ));
+    }
     let mut total_written = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
@@ -1262,6 +1288,11 @@ fn extract_modern_natives_jar(jar_path: &Path, natives_dir: &Path) -> CoreResult
     }
     let file = std::fs::File::open(jar_path)?;
     let mut archive = zip::ZipArchive::new(file)?;
+    if archive.len() > crate::security::MAX_ARCHIVE_ENTRIES {
+        return Err(CoreError::InvalidState(
+            "Natives archive exceeded maximum entry limit".to_string(),
+        ));
+    }
     let mut total_written = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
@@ -1312,6 +1343,10 @@ pub async fn spawn_minecraft(
         .envs(&spec.env_vars)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: suppress blank console behind Minecraft on Windows
+    }
 
     let mut child = cmd.spawn()?;
 

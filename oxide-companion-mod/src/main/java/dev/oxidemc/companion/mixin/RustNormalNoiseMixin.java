@@ -1,7 +1,6 @@
 package dev.oxidemc.companion.mixin;
 
-import dev.oxidemc.bridge.OxideNativeBridge;
-import dev.oxidemc.companion.OxideCompanionMod;
+import dev.oxidemc.bridge.OxideFastHandles;
 import dev.oxidemc.companion.OxideMetrics;
 import dev.oxidemc.companion.OxidePerlinBridge;
 import org.spongepowered.asm.mixin.Mixin;
@@ -11,47 +10,50 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Fused Rust dual-Perlin acceleration for `NormalNoise.getValue(x, y, z)` (16–32 octaves per call
- * in one zero-allocation `Linker.Option.critical(false)` downcall — major boost during Creative flying).
+ * Fused Rust dual-Perlin acceleration for `NormalNoise.getValue(x, y, z)` (16–32 octaves per call)
+ * via C2 constant-folded `OxideFastHandles` (`Linker.Option.critical(false)`).
  */
 @Mixin(targets = "net.minecraft.world.level.levelgen.synth.NormalNoise", remap = false)
 public abstract class RustNormalNoiseMixin {
     @Unique
-    private volatile OxidePerlinBridge.NormalNoiseData oxide$normalData;
+    private volatile long oxide$firstHandle;
 
     @Unique
-    private volatile boolean oxide$normalInitDone;
+    private long oxide$secondHandle;
 
     @Unique
-    private OxidePerlinBridge.NormalNoiseData oxide$getOrCompileNormal() {
-        if (this.oxide$normalInitDone) {
-            return this.oxide$normalData;
-        }
+    private double oxide$valueFactor;
+
+    @Unique
+    private void oxide$initNormal() {
         synchronized (this) {
-            if (!this.oxide$normalInitDone) {
-                this.oxide$normalData = OxidePerlinBridge.compileNormalNoise(this);
-                this.oxide$normalInitDone = true;
+            if (this.oxide$firstHandle != 0L) {
+                return;
             }
-            return this.oxide$normalData;
+            OxidePerlinBridge.NormalNoiseData data = OxidePerlinBridge.compileNormalNoise(this);
+            if (data != null) {
+                this.oxide$secondHandle = data.secondHandle();
+                this.oxide$valueFactor = data.valueFactor();
+                this.oxide$firstHandle = data.firstHandle();
+            } else {
+                this.oxide$firstHandle = -1L;
+            }
         }
     }
 
     @Inject(method = "getValue(DDD)D", at = @At("HEAD"), cancellable = true, require = 0)
     private void oxide$rustNormalSample(double x, double y, double z, CallbackInfoReturnable<Double> cir) {
-        OxidePerlinBridge.NormalNoiseData data = this.oxide$getOrCompileNormal();
-        if (data == null) {
-            return;
+        long h1 = this.oxide$firstHandle;
+        if (h1 == 0L) {
+            this.oxide$initNormal();
+            h1 = this.oxide$firstHandle;
         }
-        OxideNativeBridge bridge = OxideCompanionMod.bridge();
-        if (bridge == null) {
+        if (h1 <= 0L) {
             return;
         }
         try {
-            double val = bridge.normalNoiseSample(
-                data.firstHandle(),
-                data.secondHandle(),
-                data.valueFactor(),
-                x, y, z
+            double val = OxideFastHandles.normalNoiseSample(
+                h1, this.oxide$secondHandle, this.oxide$valueFactor, x, y, z
             );
             OxideMetrics.incNormalNoise();
             cir.setReturnValue(val);

@@ -15,8 +15,11 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequiredOverridesAllowed=dialog commandline
+UsePreviousAppDir=yes
+UsePreviousPrivileges=yes
 CloseApplications=yes
+CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
 
 [Languages]
@@ -37,4 +40,4 @@ Name: "{autoprograms}\OxideMC Launcher"; Filename: "{app}\oxidemc.exe"
 Name: "{autodesktop}\OxideMC Launcher"; Filename: "{app}\oxidemc.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\oxidemc.exe"; Description: "{cm:LaunchProgram,OxideMC Launcher}"; Flags: nowait postinstall
+Filename: "{app}\oxidemc.exe"; Description: "{cm:LaunchProgram,OxideMC Launcher}"; Flags: nowait postinstall skipifsilent

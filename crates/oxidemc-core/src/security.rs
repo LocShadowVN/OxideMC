@@ -81,7 +81,51 @@ pub fn is_valid_image_magic(bytes: &[u8]) -> bool {
         || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00])
 }
 
-/// Atomically write a regular config/metadata file via temp file + rename to prevent corruption on crash/restart.
+/// Returns `true` when an I/O error looks like a transient Windows AV / sharing lock (`ERROR_ACCESS_DENIED` = 5 or `ERROR_SHARING_VIOLATION` = 32).
+fn is_transient_rename_err(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(err.raw_os_error(), Some(5) | Some(32))
+}
+
+/// Cross-platform atomic file rename with short exponential backoff for transient Windows Defender / AV file locks.
+pub fn rename_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let delays_ms = [30u64, 60, 100, 150, 200, 300, 400, 500];
+    for (attempt, &delay) in delays_ms.iter().enumerate() {
+        match std::fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(err) if is_transient_rename_err(&err) && attempt + 1 < delays_ms.len() => {
+                #[cfg(windows)]
+                if dst.exists() {
+                    let _ = std::fs::remove_file(dst);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    std::fs::rename(src, dst)
+}
+
+/// Async version of `rename_with_retry` for download `.part` swaps on Windows/Linux/macOS.
+pub async fn rename_with_retry_async(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let delays_ms = [30u64, 60, 100, 150, 200, 300, 400, 500];
+    for (attempt, &delay) in delays_ms.iter().enumerate() {
+        match tokio::fs::rename(src, dst).await {
+            Ok(()) => return Ok(()),
+            Err(err) if is_transient_rename_err(&err) && attempt + 1 < delays_ms.len() => {
+                #[cfg(windows)]
+                if dst.exists() {
+                    let _ = tokio::fs::remove_file(dst).await;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    tokio::fs::rename(src, dst).await
+}
+
+/// Atomically write a regular config/metadata file via temp file + retryable rename to prevent corruption.
 pub fn write_file_atomic(path: &Path, content: &[u8]) -> CoreResult<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -92,7 +136,7 @@ pub fn write_file_atomic(path: &Path, content: &[u8]) -> CoreResult<()> {
     f.write_all(content)?;
     f.sync_all()?;
     drop(f);
-    if let Err(err) = std::fs::rename(&tmp, path) {
+    if let Err(err) = rename_with_retry(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(err.into());
     }
@@ -221,7 +265,11 @@ pub fn write_private_file_atomic(path: &Path, content: &[u8]) -> CoreResult<()> 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("tmp.sec");
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("secret");
+    let tmp = path.with_file_name(format!(".{fname}.{}.tmp.sec", std::process::id()));
 
     #[cfg(unix)]
     {
@@ -244,11 +292,14 @@ pub fn write_private_file_atomic(path: &Path, content: &[u8]) -> CoreResult<()> 
         f.sync_all()?;
     }
 
-    std::fs::rename(&tmp, path)?;
+    if let Err(err) = rename_with_retry(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 
-/// Reject dangerous JVM flags that allow arbitrary native/agent code execution from untrusted scripts.
+/// Reject dangerous JVM flags that allow arbitrary native/agent/library injection from untrusted scripts.
 pub fn validate_safe_jvm_args(args: &str) -> CoreResult<()> {
     const FORBIDDEN_PREFIXES: &[&str] = &[
         "-javaagent",
@@ -257,7 +308,10 @@ pub fn validate_safe_jvm_args(args: &str) -> CoreResult<()> {
         "-xx:onerror",
         "-xx:onoutofmemoryerror",
         "-xx:errorfile",
+        "-xx:heapdumppath",
         "-xbootclasspath",
+        "-doxidemc.native.lib=",
+        "-djava.library.path=",
     ];
     for token in args.split_whitespace() {
         let lower = token.to_ascii_lowercase();

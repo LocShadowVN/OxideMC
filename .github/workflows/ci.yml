@@ -76,7 +76,7 @@ jobs:
           ! ldd target/release/oxidemc | grep -qi "libssl"
 
   companion-mod-check:
-    name: Companion Mod Build (Java 22+ FFM ABI v5)
+    name: Companion Mod Build (Java 22+ FFM ABI v6)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4

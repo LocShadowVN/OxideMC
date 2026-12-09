@@ -308,7 +308,14 @@ pub fn discover_java_runtimes(runtimes_dir: &Path) -> Vec<JavaRuntime> {
 }
 
 pub fn probe_java_version(java_bin: &Path) -> Option<(u32, String)> {
-    let output = Command::new(java_bin).arg("-version").output().ok()?;
+    let mut cmd = Command::new(java_bin);
+    cmd.arg("-version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: prevent console flash on Windows
+    }
+    let output = cmd.output().ok()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let combined = format!("{stderr}\n{stdout}");
@@ -351,7 +358,11 @@ pub fn select_best_java(runtimes: &[JavaRuntime], required_major: u32) -> Option
     }
 }
 
-fn find_java_bin_under(dir: &Path) -> Option<PathBuf> {
+pub fn find_java_bin_under(dir: &Path) -> Option<PathBuf> {
+    find_java_bin_under_depth(dir, 2)
+}
+
+fn find_java_bin_under_depth(dir: &Path, depth_left: usize) -> Option<PathBuf> {
     let direct = dir.join("bin").join(java_binary_name());
     if direct.exists() {
         return Some(direct);
@@ -360,11 +371,14 @@ fn find_java_bin_under(dir: &Path) -> Option<PathBuf> {
     if macos.exists() {
         return Some(macos);
     }
+    if depth_left == 0 {
+        return None;
+    }
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir()
-                && let Some(found) = find_java_bin_under(&p)
+                && let Some(found) = find_java_bin_under_depth(&p, depth_left - 1)
             {
                 return Some(found);
             }

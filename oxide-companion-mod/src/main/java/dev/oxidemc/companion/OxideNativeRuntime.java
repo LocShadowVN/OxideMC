@@ -6,7 +6,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 /**
- * Reusable off-heap FFM runtime wrapper over {@link OxideNativeBridge} (ABI v5, Java 22+, zero GC churn per frame).
+ * Reusable off-heap FFM runtime wrapper over {@link OxideNativeBridge} (ABI v6, Java 22+, zero GC churn per frame).
  */
 public final class OxideNativeRuntime {
     private final OxideNativeBridge bridge;
@@ -77,7 +77,7 @@ public final class OxideNativeRuntime {
     }
 
     /**
-     * Fast (<2 ms) startup self-test verifying every ABI v5 Rust kernel through Java 22+ FFM.
+     * Fast (<2 ms) startup self-test verifying every ABI v6 Rust kernel through Java 22+ FFM.
      */
     public synchronized String runStartupSelfTest() throws Throwable {
         long t0 = System.nanoTime();
@@ -199,7 +199,28 @@ public final class OxideNativeRuntime {
 
             int corner = bridge.biomeVoronoiCorner(0x123456789ABCDEFL, 10, 64, -20);
             if (corner < 0 || corner > 7) {
-                throw new IllegalStateException("ABI v5 Voronoi corner out of range: " + corner);
+                throw new IllegalStateException("ABI v6 Voronoi corner out of range: " + corner);
+            }
+        }
+
+        // 4c. ABI v6 Direct BitStorage Occlusion + Block-Count + Heightmap self-test
+        {
+            byte[] palOpaque = new byte[] { 0, 1 };
+            boolean okBs = bridge.worldSetSectionFromBitstorage(2, 0, 0, bsWords, 5, palOpaque, 2);
+            bridge.worldClear();
+            if (!okBs) {
+                throw new IllegalStateException("ABI v6 worldSetSectionFromBitstorage self-test failed");
+            }
+            byte[] palFlags = new byte[32];
+            java.util.Arrays.fill(palFlags, (byte) 1);
+            palFlags[0] = 0;
+            long packedCounts = bridge.countSectionBlocksFromBitstorage(bsWords, 5, palFlags, palFlags.length);
+            if (packedCounts == -1L) {
+                throw new IllegalStateException("ABI v6 countSectionBlocksFromBitstorage self-test failed");
+            }
+            byte[] heights = new byte[256];
+            if (!bridge.computeHeightmapFromBitstorage(bsWords, 5, palFlags, palFlags.length, heights)) {
+                throw new IllegalStateException("ABI v6 computeHeightmapFromBitstorage self-test failed");
             }
         }
 
@@ -226,7 +247,7 @@ public final class OxideNativeRuntime {
 
         double ms = (System.nanoTime() - t0) / 1_000_000.0;
         return String.format(
-            "ABI v%d verified in %.2f ms (morton=%d, greedy=1536->%d, zeroCopyBitStorage=OK, LockFreeDDA=OK, Blended40=OK, Simplex=OK, Voronoi=OK)",
+            "ABI v%d verified in %.2f ms (morton=%d, greedy=1536->%d, zeroCopyBitStorage=OK, DirectSectionScan=OK, LockFreeDDA=OK, Blended40=OK, Simplex=OK, Voronoi=OK)",
             abi, ms, morton, quadCount
         );
     }

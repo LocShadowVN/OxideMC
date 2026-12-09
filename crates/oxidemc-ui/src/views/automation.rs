@@ -80,8 +80,14 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
         left_col = left_col.push(
             container(
                 column![
-                    text(&tpl.name).size(12).color(p.text),
-                    text(&tpl.description).size(11).color(p.text_muted),
+                    text(&tpl.name)
+                        .size(12)
+                        .color(p.text)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                    text(&tpl.description)
+                        .size(11)
+                        .color(p.text_muted)
+                        .wrapping(text::Wrapping::WordOrGlyph),
                     button(text(i18n.t("+ Use Template", "+ Dùng mẫu này")).size(11))
                         .padding([4, 10])
                         .style(secondary_button(p))
@@ -91,14 +97,16 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             )
             .padding(10)
             .width(Length::Fill)
+            .clip(true)
             .style(subtle_box(p)),
         );
     }
 
     let left_pane = container(scrollable(left_col).height(Length::Fill))
-        .width(Length::Fixed(300.0))
+        .width(Length::Fixed(248.0))
         .height(Length::Fill)
         .padding(12)
+        .clip(true)
         .style(card_style(p));
 
     // Right pane: Script Editor + Visual Builder + Execution Output
@@ -135,25 +143,25 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 pick_list(hook_options, selected_hook, |item| {
                     Message::ScriptHookSelected(item.value)
                 })
-                .width(Length::Fixed(240.0)),
+                .width(Length::Fixed(200.0)),
                 pick_list(
                     target_options,
                     Some(selected_target),
                     Message::ScriptTargetSelected
                 )
-                .width(Length::Fixed(180.0)),
+                .width(Length::Fixed(150.0)),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
+            text_input(
+                i18n.t("Short description...", "Mô tả ngắn..."),
+                &script.description
+            )
+            .on_input(Message::ScriptDescChanged)
+            .style(input_style(p))
+            .padding(8)
+            .width(Length::Fill),
             row![
-                text_input(
-                    i18n.t("Short description...", "Mô tả ngắn..."),
-                    &script.description
-                )
-                .on_input(Message::ScriptDescChanged)
-                .style(input_style(p))
-                .padding(8)
-                .width(Length::Fill),
                 button(
                     text(if app.show_visual_builder {
                         i18n.t("Hide Visual Builder", "Ẩn Visual Builder")
@@ -186,7 +194,9 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                     .on_press(Message::DeleteCurrentScript),
             ]
             .spacing(8)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .wrap()
+            .vertical_spacing(6),
         ]
         .spacing(8);
 
@@ -202,10 +212,12 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 "API Rhai có sẵn: mc.log(s) • mc.backup_worlds() • mc.install_mod(slug) • mc.update_mods() • mc.enable_mod(f) • mc.disable_mod(f) • mc.set_ram(min, max) • mc.set_jvm_args(s) • mc.write_option(file, k, v) • mc.sync_dir(src, dst) • mc.http_get_json(url)  |  Biến: INSTANCE_NAME, MC_VERSION, LOADER, HOOK"
             ))
             .size(11)
-            .color(p.text_muted),
+            .color(p.text_muted)
+            .wrapping(text::Wrapping::WordOrGlyph),
         )
         .padding([6, 10])
         .width(Length::Fill)
+        .clip(true)
         .style(subtle_box(p));
 
         let code_editor = text_editor(&app.script_editor_content)
@@ -288,6 +300,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             .padding(16)
             .width(Length::Fill)
             .height(Length::Fill)
+            .clip(true)
             .style(card_style(p))
             .into()
     } else {
@@ -333,14 +346,12 @@ fn visual_builder_panel<'a>(
         .collect();
     let selected_kind = Some(Labeled::new(app.visual_kind, app.visual_kind.label(lang)));
 
-    let mut arg_inputs = row![
-        pick_list(kind_options, selected_kind, |item| {
-            Message::VisualActionKindSelected(item.value)
-        })
-        .width(Length::Fixed(240.0)),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    let action_picker = pick_list(kind_options, selected_kind, |item| {
+        Message::VisualActionKindSelected(item.value)
+    })
+    .width(Length::Fill);
+
+    let mut arg_inputs = row![].spacing(8).align_y(Alignment::Center);
 
     match app.visual_kind {
         VisualActionKind::BackupWorlds => {
@@ -546,6 +557,7 @@ fn visual_builder_panel<'a>(
                     .on_press(Message::CompileVisualToCode),
             ]
             .align_y(Alignment::Center),
+            action_picker,
             arg_inputs,
             steps_col,
         ]
@@ -553,6 +565,7 @@ fn visual_builder_panel<'a>(
     )
     .padding(12)
     .width(Length::Fill)
+    .clip(true)
     .style(subtle_box(p))
     .into()
 }

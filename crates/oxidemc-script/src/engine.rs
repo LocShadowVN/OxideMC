@@ -43,14 +43,14 @@ impl McApi {
             .map_err(|_| Box::<EvalAltResult>::from("Instance lock poisoned"))?
             .clone()
             .ok_or_else(|| {
-                Box::<EvalAltResult>::from("Chưa chọn Instance nào để chạy thao tác này")
+                Box::<EvalAltResult>::from("No target Instance selected for this script action")
             })
     }
 
     fn save_instance(&self, inst: Instance) -> Result<(), Box<EvalAltResult>> {
         InstanceManager::new(&self.paths)
             .save(&inst)
-            .map_err(|e| format!("Không thể lưu instance: {e}"))?;
+            .map_err(|e| format!("Failed to save instance: {e}"))?;
         if let Ok(mut g) = self.instance.lock() {
             *g = Some(inst);
         }
@@ -69,9 +69,9 @@ impl McApi {
         let mgr = InstanceManager::new(&self.paths);
         let zip_path = mgr
             .backup_worlds(&inst, None)
-            .map_err(|e| format!("Backup thất bại: {e}"))?;
+            .map_err(|e| format!("Backup failed: {e}"))?;
         let display = zip_path.display().to_string();
-        self.push_log(format!("[Backup] Đã tạo: {display}"));
+        self.push_log(format!("[Backup] Created: {display}"));
         Ok(display)
     }
 
@@ -80,9 +80,9 @@ impl McApi {
         let mgr = InstanceManager::new(&self.paths);
         let zip_path = mgr
             .backup_worlds(&inst, Some(world_name))
-            .map_err(|e| format!("Backup '{world_name}' thất bại: {e}"))?;
+            .map_err(|e| format!("Backup '{world_name}' failed: {e}"))?;
         let display = zip_path.display().to_string();
-        self.push_log(format!("[Backup] Đã tạo: {display}"));
+        self.push_log(format!("[Backup] Created: {display}"));
         Ok(display)
     }
 
@@ -91,7 +91,7 @@ impl McApi {
         let mgr = InstanceManager::new(&self.paths);
         let items = mgr
             .list_content(&inst, ContentKind::Mod)
-            .map_err(|e| format!("Không đọc được danh sách mod: {e}"))?;
+            .map_err(|e| format!("Failed to list mods: {e}"))?;
         Ok(items
             .into_iter()
             .map(|f| Dynamic::from(f.filename))
@@ -103,7 +103,7 @@ impl McApi {
         let mgr = InstanceManager::new(&self.paths);
         let items = mgr
             .list_content(&inst, ContentKind::Mod)
-            .map_err(|e| format!("Không đọc được danh sách mod: {e}"))?;
+            .map_err(|e| format!("Failed to list mods: {e}"))?;
         let lower = needle.to_ascii_lowercase();
         Ok(items.into_iter().any(|f| {
             f.filename.to_ascii_lowercase().contains(&lower)
@@ -133,12 +133,12 @@ impl McApi {
                     .await
                     .map(|rep| (inst, rep))
             })
-            .map_err(|e| format!("Cài '{slug}' thất bại: {e}"))?;
+            .map_err(|e| format!("Failed to install '{slug}': {e}"))?;
 
         let (updated_inst, rep) = report;
         self.save_instance(updated_inst)?;
         for item in &rep.installed {
-            self.push_log(format!("[Modrinth] Đã cài: {item}"));
+            self.push_log(format!("[Modrinth] Installed: {item}"));
         }
         Ok(rep.installed.into_iter().map(Dynamic::from).collect())
     }
@@ -166,7 +166,7 @@ impl McApi {
                     .await
                     .map(|rep| (inst, rep))
             })
-            .map_err(|e| format!("Cập nhật mod thất bại: {e}"))?;
+            .map_err(|e| format!("Mod update failed: {e}"))?;
 
         self.save_instance(updated_inst)?;
         for (title, old_v, new_v) in &report.updated {
@@ -192,14 +192,14 @@ impl McApi {
 
         if want_enabled && disabled_path.exists() {
             mgr.toggle_content(&inst, ContentKind::Mod, &format!("{base}.disabled"))
-                .map_err(|e| format!("Bật mod thất bại: {e}"))?;
-            self.push_log(format!("[Mod] Đã bật: {base}"));
+                .map_err(|e| format!("Failed to enable mod: {e}"))?;
+            self.push_log(format!("[Mod] Enabled: {base}"));
             return Ok(true);
         }
         if !want_enabled && enabled_path.exists() {
             mgr.toggle_content(&inst, ContentKind::Mod, base)
-                .map_err(|e| format!("Tắt mod thất bại: {e}"))?;
-            self.push_log(format!("[Mod] Đã tắt: {base}"));
+                .map_err(|e| format!("Failed to disable mod: {e}"))?;
+            self.push_log(format!("[Mod] Disabled: {base}"));
             return Ok(true);
         }
         Ok(false)
@@ -220,17 +220,17 @@ impl McApi {
         inst.min_ram_mb = Some(min_v);
         inst.max_ram_mb = Some(max_v);
         self.save_instance(inst)?;
-        self.push_log(format!("[JVM] Đã đặt RAM: {min_v}MB - {max_v}MB"));
+        self.push_log(format!("[JVM] Set RAM: {min_v}MB - {max_v}MB"));
         Ok(())
     }
 
     fn set_jvm_args(&mut self, args: &str) -> Result<(), Box<EvalAltResult>> {
         oxidemc_core::security::validate_safe_jvm_args(args)
-            .map_err(|e| format!("Cờ JVM bị chặn vì lý do bảo mật: {e}"))?;
+            .map_err(|e| format!("JVM flag blocked for security: {e}"))?;
         let mut inst = self.require_instance()?;
         inst.jvm_args = Some(args.to_string());
         self.save_instance(inst)?;
-        self.push_log(format!("[JVM] Đã cập nhật JVM args: {args}"));
+        self.push_log(format!("[JVM] Updated JVM args: {args}"));
         Ok(())
     }
 
@@ -242,8 +242,8 @@ impl McApi {
     ) -> Result<(), Box<EvalAltResult>> {
         let inst = self.require_instance()?;
         let game_dir = inst.game_dir(&self.paths);
-        let target = safe_join(&game_dir, relative_path)
-            .map_err(|e| format!("Đường dẫn không hợp lệ: {e}"))?;
+        let target =
+            safe_join(&game_dir, relative_path).map_err(|e| format!("Invalid path: {e}"))?;
 
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -286,19 +286,19 @@ impl McApi {
     fn read_file(&mut self, relative_path: &str) -> Result<String, Box<EvalAltResult>> {
         let inst = self.require_instance()?;
         let target = safe_join(&inst.game_dir(&self.paths), relative_path)
-            .map_err(|e| format!("Đường dẫn không hợp lệ: {e}"))?;
+            .map_err(|e| format!("Invalid path: {e}"))?;
         std::fs::read_to_string(target).map_err(|e| e.to_string().into())
     }
 
     fn write_file(&mut self, relative_path: &str, content: &str) -> Result<(), Box<EvalAltResult>> {
         let inst = self.require_instance()?;
         let target = safe_join(&inst.game_dir(&self.paths), relative_path)
-            .map_err(|e| format!("Đường dẫn không hợp lệ: {e}"))?;
+            .map_err(|e| format!("Invalid path: {e}"))?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         std::fs::write(target, content).map_err(|e| e.to_string())?;
-        self.push_log(format!("[File] Đã ghi: {relative_path}"));
+        self.push_log(format!("[File] Wrote: {relative_path}"));
         Ok(())
     }
 
@@ -310,54 +310,64 @@ impl McApi {
         let inst = self.require_instance()?;
         let src = Path::new(source_dir);
         if !src.exists() || !src.is_dir() {
-            return Err(format!("Thư mục nguồn không tồn tại: {source_dir}").into());
+            return Err(format!("Source directory does not exist: {source_dir}").into());
         }
         // Sandbox guard: source directory must stay inside OxideMC data root (prevents reading ~/.ssh, /etc, etc.)
         let allowed_root = std::fs::canonicalize(&self.paths.root)
-            .map_err(|e| format!("Không thể xác thực thư mục gốc dữ liệu: {e}"))?;
+            .map_err(|e| format!("Failed to canonicalize data root: {e}"))?;
         let canonical_src = std::fs::canonicalize(src)
-            .map_err(|e| format!("Không thể xác thực đường dẫn nguồn: {e}"))?;
+            .map_err(|e| format!("Failed to canonicalize source directory: {e}"))?;
         if !canonical_src.starts_with(&allowed_root) {
             return Err(format!(
-                "Chặn sync_dir ngoài thư mục dữ liệu OxideMC vì bảo mật: {source_dir}"
+                "Blocked sync_dir outside OxideMC data directory for security: {source_dir}"
             )
             .into());
         }
         let dst = safe_join(&inst.game_dir(&self.paths), target_subpath)
-            .map_err(|e| format!("Đường dẫn đích không hợp lệ: {e}"))?;
+            .map_err(|e| format!("Invalid target path: {e}"))?;
         let copied = copy_dir_newer(&canonical_src, &dst).map_err(|e| e.to_string())?;
         self.push_log(format!(
-            "[Sync] Đã đồng bộ {copied} tệp từ '{source_dir}' -> '{target_subpath}'"
+            "[Sync] Synced {copied} files from '{source_dir}' -> '{target_subpath}'"
         ));
         Ok(copied as i64)
     }
 
     fn http_get_json(&mut self, url: &str) -> Result<Dynamic, Box<EvalAltResult>> {
         oxidemc_core::security::validate_https_url(url, None)
-            .map_err(|e| format!("URL bị chặn vì bảo mật: {e}"))?;
+            .map_err(|e| format!("URL blocked for security: {e}"))?;
         let http = self.http.clone();
         let url_owned = url.to_string();
-        let value: serde_json::Value = self
-            .rt
-            .block_on(async move {
-                let resp = http
-                    .get(&url_owned)
-                    .send()
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .error_for_status()
-                    .map_err(|e| e.to_string())?;
-                if resp.content_length().is_some_and(|n| n > 2 * 1024 * 1024) {
-                    return Err("Phản hồi JSON vượt quá giới hạn 2 MiB".to_string());
-                }
-                let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-                if bytes.len() > 2 * 1024 * 1024 {
-                    return Err("Phản hồi JSON vượt quá giới hạn 2 MiB".to_string());
-                }
-                serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| e.to_string())
-            })
-            .map_err(|e| format!("HTTP GET lỗi: {e}"))?;
-        rhai::serde::to_dynamic(&value).map_err(|e| format!("Chuyển đổi JSON lỗi: {e}").into())
+        let value: serde_json::Value =
+            self.rt
+                .block_on(async move {
+                    const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
+                    let mut resp = http
+                        .get(&url_owned)
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .error_for_status()
+                        .map_err(|e| e.to_string())?;
+                    oxidemc_core::security::validate_https_url(resp.url().as_str(), None)
+                        .map_err(|e| e.to_string())?;
+                    if resp
+                        .content_length()
+                        .is_some_and(|n| n > MAX_JSON_BYTES as u64)
+                    {
+                        return Err("JSON response exceeds 2 MiB safety limit".to_string());
+                    }
+                    let mut bytes = Vec::with_capacity(8 * 1024);
+                    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+                        if bytes.len().saturating_add(chunk.len()) > MAX_JSON_BYTES {
+                            return Err("JSON response exceeded 2 MiB safety limit during stream"
+                                .to_string());
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| e.to_string())
+                })
+                .map_err(|e| format!("HTTP GET failed: {e}"))?;
+        rhai::serde::to_dynamic(&value).map_err(|e| format!("JSON conversion failed: {e}").into())
     }
 }
 

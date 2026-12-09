@@ -278,6 +278,40 @@ impl CompiledPerlinNoise {
         }
         total
     }
+
+    /// Batch-evaluate `count` 3D coordinates into `out` in one FFM call.
+    #[inline]
+    pub fn sample_3d_batch(&self, xs: &[f64], ys: &[f64], zs: &[f64], out: &mut [f64]) -> usize {
+        let count = xs.len().min(ys.len()).min(zs.len()).min(out.len());
+        for i in 0..count {
+            out[i] = self.sample_3d(xs[i], ys[i], zs[i]);
+        }
+        count
+    }
+
+    /// Batch-evaluate fused dual-Perlin `NormalNoise` across `count` coordinates in one FFM call.
+    #[inline]
+    pub fn sample_normal_batch(
+        &self,
+        second: &Self,
+        value_factor: f64,
+        xs: &[f64],
+        ys: &[f64],
+        zs: &[f64],
+        out: &mut [f64],
+    ) -> usize {
+        let count = xs.len().min(ys.len()).min(zs.len()).min(out.len());
+        for i in 0..count {
+            let x = xs[i];
+            let y = ys[i];
+            let z = zs[i];
+            let d = x * NORMAL_NOISE_INPUT_FACTOR;
+            let e = y * NORMAL_NOISE_INPUT_FACTOR;
+            let f = z * NORMAL_NOISE_INPUT_FACTOR;
+            out[i] = (self.sample_3d(x, y, z) + second.sample_3d(d, e, f)) * value_factor;
+        }
+        count
+    }
 }
 
 /// Exact 2D `SimplexNoise.getValue(double x, double y)` matching Mojang's `SimplexNoise`.
@@ -383,11 +417,28 @@ impl CompiledPerlinSimplexNoise {
         }
         total
     }
+    /// Batch-evaluate `count` 2D coordinates for `PerlinSimplexNoise`.
+    #[inline]
+    pub fn sample_2d_batch(
+        &self,
+        xs: &[f64],
+        zs: &[f64],
+        use_offsets: bool,
+        out: &mut [f64],
+    ) -> usize {
+        let count = xs.len().min(zs.len()).min(out.len());
+        for i in 0..count {
+            out[i] = self.sample_2d(xs[i], zs[i], use_offsets);
+        }
+        count
+    }
 }
 
 #[derive(Clone)]
 struct BlendedOctave {
     scale: f64,
+    /// Exact reciprocal `1.0 / scale` (power-of-two exact in IEEE-754; replaces slow FP division).
+    inv_scale: f64,
     xo: f64,
     yo: f64,
     zo: f64,
@@ -397,6 +448,7 @@ struct BlendedOctave {
 #[derive(Clone)]
 struct BlendedLimitPair {
     scale: f64,
+    inv_scale: f64,
     min_oct: Option<BlendedOctave>,
     max_oct: Option<BlendedOctave>,
 }
@@ -453,6 +505,7 @@ impl CompiledBlendedNoise {
             perm.copy_from_slice(&perms[slot * 256..(slot + 1) * 256]);
             Some(BlendedOctave {
                 scale,
+                inv_scale: 1.0 / scale,
                 xo: xos[slot],
                 yo: yos[slot],
                 zo: zos[slot],
@@ -477,6 +530,7 @@ impl CompiledBlendedNoise {
             if min_oct.is_some() || max_oct.is_some() {
                 limit_pairs.push(BlendedLimitPair {
                     scale: o,
+                    inv_scale: 1.0 / o,
                     min_oct,
                     max_oct,
                 });
@@ -520,7 +574,7 @@ impl CompiledBlendedNoise {
                 wrap_coord(i * o),
                 k * o,
                 h * o,
-            ) / o;
+            ) * oct.inv_scale;
         }
 
         let q = (n / 10.0 + 1.0) / 2.0;
@@ -531,20 +585,33 @@ impl CompiledBlendedNoise {
         let mut m = 0.0;
         for pair in &self.limit_pairs {
             let o = pair.scale;
+            let inv_o = pair.inv_scale;
             let s = wrap_coord(d * o);
             let t = wrap_coord(e * o);
             let u = wrap_coord(f * o);
             let v = j * o;
             let ey = e * o;
             if !skip_min && let Some(oct) = &pair.min_oct {
-                l += improved_noise_sample(&oct.perm, oct.xo, oct.yo, oct.zo, s, t, u, v, ey) / o;
+                l += improved_noise_sample(&oct.perm, oct.xo, oct.yo, oct.zo, s, t, u, v, ey)
+                    * inv_o;
             }
             if !skip_max && let Some(oct) = &pair.max_oct {
-                m += improved_noise_sample(&oct.perm, oct.xo, oct.yo, oct.zo, s, t, u, v, ey) / o;
+                m += improved_noise_sample(&oct.perm, oct.xo, oct.yo, oct.zo, s, t, u, v, ey)
+                    * inv_o;
             }
         }
 
         clamped_lerp(l / 512.0, m / 512.0, q) / 128.0
+    }
+
+    /// Batch-evaluate `BlendedNoise.fillArray` across `count` block positions in one FFM call.
+    #[inline]
+    pub fn sample_batch(&self, bxs: &[i32], bys: &[i32], bzs: &[i32], out: &mut [f64]) -> usize {
+        let count = bxs.len().min(bys.len()).min(bzs.len()).min(out.len());
+        for i in 0..count {
+            out[i] = self.sample(bxs[i], bys[i], bzs[i]);
+        }
+        count
     }
 }
 
@@ -657,14 +724,66 @@ mod tests {
                 z * NORMAL_NOISE_INPUT_FACTOR,
             ))
             * vf;
-        let h1 = Box::into_raw(Box::new(first)) as usize as u64;
-        let h2 = Box::into_raw(Box::new(second)) as usize as u64;
+        let mask = [1u8, 1u8];
+        let amps = [1.0, 0.5];
+        let x1 = [3.5, 11.2];
+        let y1 = [7.1, 19.8];
+        let z1 = [2.3, 41.0];
+        let x2 = [17.4, 29.1];
+        let y2 = [13.6, 5.4];
+        let z2 = [8.9, 63.2];
+        let h1 = unsafe {
+            crate::ffi::oxidemc_perlin_create(
+                2,
+                mask.as_ptr(),
+                amps.as_ptr(),
+                x1.as_ptr(),
+                y1.as_ptr(),
+                z1.as_ptr(),
+                p.as_ptr(),
+                0.25,
+                0.5,
+            )
+        };
+        let h2 = unsafe {
+            crate::ffi::oxidemc_perlin_create(
+                2,
+                mask.as_ptr(),
+                amps.as_ptr(),
+                x2.as_ptr(),
+                y2.as_ptr(),
+                z2.as_ptr(),
+                p.as_ptr(),
+                0.25,
+                0.5,
+            )
+        };
+        assert_ne!(h1, 0);
+        assert_ne!(h2, 0);
         let got = unsafe { crate::ffi::oxidemc_normal_noise_sample(h1, h2, vf, x, y, z) };
+        let mut batch_out = [0.0f64; 1];
+        let xs_b = [x];
+        let ys_b = [y];
+        let zs_b = [z];
+        let batch_n = unsafe {
+            crate::ffi::oxidemc_normal_noise_sample_batch(
+                h1,
+                h2,
+                vf,
+                xs_b.as_ptr(),
+                ys_b.as_ptr(),
+                zs_b.as_ptr(),
+                1,
+                batch_out.as_mut_ptr(),
+            )
+        };
         unsafe {
             crate::ffi::oxidemc_perlin_free(h1);
             crate::ffi::oxidemc_perlin_free(h2);
         }
         assert_eq!(got.to_bits(), expected.to_bits());
+        assert_eq!(batch_n, 1);
+        assert_eq!(batch_out[0].to_bits(), expected.to_bits());
     }
 
     #[test]

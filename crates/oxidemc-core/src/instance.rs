@@ -282,9 +282,7 @@ impl<'a> InstanceManager<'a> {
     pub fn get(&self, id: &str) -> CoreResult<Instance> {
         let meta = self.paths.instance_dir(id).join("instance.json");
         if !meta.exists() {
-            return Err(CoreError::NotFound(format!(
-                "Instance '{id}' không tồn tại"
-            )));
+            return Err(CoreError::NotFound(format!("Instance '{id}' not found")));
         }
         let raw = std::fs::read_to_string(meta)?;
         Ok(serde_json::from_str(&raw)?)

@@ -6,10 +6,23 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
- * Lock-free live telemetry counters displayed on the in-game F3 Debug Screen and Console.
+ * Zero-contention live telemetry counters displayed on the in-game F3 Debug Screen and Console.
+ *
+ * Ultra-hot per-sample noise & biome ops batch into a thread-local array and flush to {@link LongAdder}
+ * only once every 256 calls, eliminating multi-core atomic cache-line traffic.
  */
 public final class OxideMetrics {
+    private static final int BATCH_MASK = 255;
+    private static final int IDX_PERLIN = 0;
+    private static final int IDX_NORMAL = 1;
+    private static final int IDX_BLENDED = 2;
+    private static final int IDX_SIMPLEX = 3;
+    private static final int IDX_VORONOI = 4;
+
+    private static final ThreadLocal<int[]> LOCAL_COUNTS = ThreadLocal.withInitial(() -> new int[5]);
+
     private static final LongAdder BITSTORAGE_UNPACKS = new LongAdder();
+    private static final LongAdder SECTION_SCANS = new LongAdder();
     private static final LongAdder PERLIN_SAMPLES = new LongAdder();
     private static final LongAdder NORMAL_NOISE_SAMPLES = new LongAdder();
     private static final LongAdder BLENDED_NOISE_SAMPLES = new LongAdder();
@@ -31,24 +44,54 @@ public final class OxideMetrics {
         BITSTORAGE_UNPACKS.increment();
     }
 
+    public static void incSectionScan() {
+        SECTION_SCANS.increment();
+    }
+
     public static void incPerlin() {
-        PERLIN_SAMPLES.increment();
+        int[] c = LOCAL_COUNTS.get();
+        if ((++c[IDX_PERLIN] & BATCH_MASK) == 0) {
+            PERLIN_SAMPLES.add(256L);
+            c[IDX_PERLIN] = 0;
+        }
     }
 
     public static void incNormalNoise() {
-        NORMAL_NOISE_SAMPLES.increment();
+        int[] c = LOCAL_COUNTS.get();
+        if ((++c[IDX_NORMAL] & BATCH_MASK) == 0) {
+            NORMAL_NOISE_SAMPLES.add(256L);
+            c[IDX_NORMAL] = 0;
+        }
     }
 
     public static void incBlendedNoise() {
-        BLENDED_NOISE_SAMPLES.increment();
+        int[] c = LOCAL_COUNTS.get();
+        if ((++c[IDX_BLENDED] & BATCH_MASK) == 0) {
+            BLENDED_NOISE_SAMPLES.add(256L);
+            c[IDX_BLENDED] = 0;
+        }
+    }
+
+    public static void addBlendedNoise(int n) {
+        if (n > 0) {
+            BLENDED_NOISE_SAMPLES.add(n);
+        }
     }
 
     public static void incSimplexNoise() {
-        SIMPLEX_NOISE_SAMPLES.increment();
+        int[] c = LOCAL_COUNTS.get();
+        if ((++c[IDX_SIMPLEX] & BATCH_MASK) == 0) {
+            SIMPLEX_NOISE_SAMPLES.add(256L);
+            c[IDX_SIMPLEX] = 0;
+        }
     }
 
     public static void incVoronoiBiome() {
-        VORONOI_BIOMES.increment();
+        int[] c = LOCAL_COUNTS.get();
+        if ((++c[IDX_VORONOI] & BATCH_MASK) == 0) {
+            VORONOI_BIOMES.add(256L);
+            c[IDX_VORONOI] = 0;
+        }
     }
 
     public static void incParticleCulled() {
@@ -83,11 +126,11 @@ public final class OxideMetrics {
             ? "Rust ABI v" + OxideNativeBridge.EXPECTED_ABI_VERSION
             : "Passive";
         String dfu = dfuSkipped ? " • LazyDFU" : "";
-        return "\u00a7aOxideEngine v0.8.0 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + ")";
+        return "\u00a7aOxideEngine v0.9.0 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + ")";
     }
 
     public static String hudDetails() {
-        long chunks = BITSTORAGE_UNPACKS.sum();
+        long chunks = BITSTORAGE_UNPACKS.sum() + SECTION_SCANS.sum();
         long noise = PERLIN_SAMPLES.sum() + NORMAL_NOISE_SAMPLES.sum()
             + BLENDED_NOISE_SAMPLES.sum() + SIMPLEX_NOISE_SAMPLES.sum();
         long biomes = VORONOI_BIOMES.sum();
@@ -95,7 +138,7 @@ public final class OxideMetrics {
         long culled = ENTITIES_CULLED.sum() + BLOCK_ENTITIES_CULLED.sum();
         int threads = THREADS_TUNED.get();
 
-        StringBuilder sb = new StringBuilder(112);
+        StringBuilder sb = new StringBuilder(120);
         sb.append("\u00a7bRust Ops: \u00a7fChunks ").append(formatCompact(chunks));
         sb.append(" • Noise ").append(formatCompact(noise));
         if (biomes > 0L) {
@@ -116,8 +159,9 @@ public final class OxideMetrics {
             + BLENDED_NOISE_SAMPLES.sum() + SIMPLEX_NOISE_SAMPLES.sum();
         return String.format(
             Locale.ROOT,
-            "Chunks=%s, Noise=%s (Perlin=%s, Normal=%s, Blended40=%s, Simplex=%s), Biomes=%s, ParticlesCulled=%s, Occluded=%s, ThreadsTuned=%d, LazyDFU=%s",
+            "Chunks=%s (Scans=%s), Noise=%s (Perlin=%s, Normal=%s, Blended40=%s, Simplex=%s), Biomes=%s, ParticlesCulled=%s, Occluded=%s, ThreadsTuned=%d, LazyDFU=%s",
             formatCompact(BITSTORAGE_UNPACKS.sum()),
+            formatCompact(SECTION_SCANS.sum()),
             formatCompact(totalNoise),
             formatCompact(PERLIN_SAMPLES.sum()),
             formatCompact(NORMAL_NOISE_SAMPLES.sum()),

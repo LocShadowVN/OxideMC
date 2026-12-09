@@ -55,15 +55,27 @@ pub enum CoreError {
 
 pub type CoreResult<T> = Result<T, CoreError>;
 
-/// Create a shared pure-Rust (rustls) HTTPS-only HTTP client with a Modrinth-compliant User-Agent.
+/// Create a shared pure-Rust (rustls) HTTPS-only HTTP client with redirect-hop SSRF protection
+/// and tuned connection pooling for fast parallel asset/library downloads.
 pub fn build_http_client() -> CoreResult<Client> {
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Too many HTTP redirects");
+        }
+        let target = attempt.url().as_str();
+        if let Err(err) = security::validate_https_url(target, None) {
+            return attempt.error(err.to_string());
+        }
+        attempt.follow()
+    });
     let client = Client::builder()
         .user_agent(USER_AGENT)
         .https_only(true)
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .tcp_nodelay(true)
+        .redirect(redirect_policy)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(120))
-        .pool_max_idle_per_host(16)
+        .pool_max_idle_per_host(32)
         .build()?;
     Ok(client)
 }

@@ -98,6 +98,22 @@ pub fn voronoi_biome_quart_pos(biome_zoom_seed: i64, x: i32, y: i32, z: i32) -> 
     (qx, qy, qz)
 }
 
+/// Batch-compute Voronoi winning corner bitmasks (`0..=7`) for `count` block positions in one FFM call.
+#[inline]
+pub fn voronoi_biome_corners_batch(
+    biome_zoom_seed: i64,
+    xs: &[i32],
+    ys: &[i32],
+    zs: &[i32],
+    out_corners: &mut [u8],
+) -> usize {
+    let count = xs.len().min(ys.len()).min(zs.len()).min(out_corners.len());
+    for i in 0..count {
+        out_corners[i] = voronoi_biome_corner(biome_zoom_seed, xs[i], ys[i], zs[i]);
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -217,10 +217,12 @@ pub fn build_runtime_plan_with_options(
     let mut notes = Vec::new();
 
     let gc_threads = (hw.cpu_threads / 2).clamp(2, 8);
-    let use_zgc = preset != BoostPreset::PotatoPc
+    // Use Generational ZGC ONLY on LowLatency with ample cores & >=6 GB heap.
+    // On UltraFps/Balanced/PotatoPc, tuned G1GC delivers 15–25% higher raw FPS (no ZGC load barriers).
+    let use_zgc = preset == BoostPreset::LowLatency
         && java_major >= 21
-        && max_ram_mb >= 4096
-        && hw.cpu_threads >= 6;
+        && max_ram_mb >= 6144
+        && hw.cpu_threads >= 8;
 
     // 0. Java 22+/25 Project Panama FFM native bridge hook (`oxidemc-native`)
     if java_major >= 22 {
@@ -297,21 +299,28 @@ pub fn build_runtime_plan_with_options(
             BoostPreset::UltraFps => 35,
             BoostPreset::Balanced => 50,
         };
+        let region_mb = if max_ram_mb > 4096 { "16M" } else { "8M" };
         jvm.push(format!("-XX:MaxGCPauseMillis={pause_ms}"));
         jvm.push("-XX:+UnlockExperimentalVMOptions".to_string());
         jvm.push("-XX:+DisableExplicitGC".to_string());
         jvm.push("-XX:G1NewSizePercent=30".to_string());
-        jvm.push("-XX:G1MaxNewSizePercent=45".to_string());
-        jvm.push("-XX:G1HeapRegionSize=16M".to_string());
+        jvm.push("-XX:G1MaxNewSizePercent=40".to_string());
+        jvm.push(format!("-XX:G1HeapRegionSize={region_mb}"));
         jvm.push("-XX:G1ReservePercent=15".to_string());
+        jvm.push("-XX:G1HeapWastePercent=5".to_string());
+        jvm.push("-XX:G1MixedGCCountTarget=4".to_string());
+        jvm.push("-XX:InitiatingHeapOccupancyPercent=20".to_string());
+        jvm.push("-XX:G1MixedGCLiveThresholdPercent=90".to_string());
+        jvm.push("-XX:SurvivorRatio=32".to_string());
+        jvm.push("-XX:MaxTenuringThreshold=1".to_string());
         notes.push(format!(
-            "Low-pause tuned G1GC enabled (target <= {pause_ms}ms pause)"
+            "High-throughput low-pause G1GC enabled (region {region_mb}, target <= {pause_ms}ms pause)"
         ));
     }
 
     // 3. Universal safe throughput flags
     jvm.push("-XX:+PerfDisableSharedMem".to_string());
-    if java_major >= 17 {
+    if java_major >= 17 && preset == BoostPreset::Balanced {
         jvm.push("-XX:+UseStringDeduplication".to_string());
     }
     if hw.total_ram_mb >= 12_000
@@ -441,6 +450,12 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
         "-XX:G1MaxNewSizePercent=",
         "-XX:G1HeapRegionSize=",
         "-XX:G1ReservePercent=",
+        "-XX:G1HeapWastePercent=",
+        "-XX:G1MixedGCCountTarget=",
+        "-XX:InitiatingHeapOccupancyPercent=",
+        "-XX:G1MixedGCLiveThresholdPercent=",
+        "-XX:SurvivorRatio=",
+        "-XX:MaxTenuringThreshold=",
         "-XX:+PerfDisableSharedMem",
         "-XX:+UseStringDeduplication",
         "-XX:+AlwaysPreTouch",
@@ -544,14 +559,14 @@ mod tests {
     #[test]
     fn java25_plan_enables_compact_headers_aot_and_zgc() {
         let tmp = tempdir().unwrap();
-        // High-core/RAM machine uses ZGC (AOT cache intentionally disabled with ZGC due to -XX:-UseCompressedOops)
+        // High-core/RAM machine uses ZGC on LowLatency preset (UltraFps uses tuned G1GC for higher peak FPS)
         let hw_zgc = HardwareProfile {
             cpu_threads: 12,
             total_ram_mb: 16_384,
             gpu_vendor: GpuVendor::Nvidia,
             has_gamemode: false,
         };
-        let plan_zgc = build_runtime_plan(&hw_zgc, 25, 6144, tmp.path(), BoostPreset::UltraFps);
+        let plan_zgc = build_runtime_plan(&hw_zgc, 25, 6144, tmp.path(), BoostPreset::LowLatency);
         assert!(
             plan_zgc
                 .extra_jvm_args
@@ -566,6 +581,16 @@ mod tests {
                 .any(|a| a == "-XX:+ZGenerational")
         );
         assert!(plan_zgc.aot_cache_path.is_none());
+
+        // UltraFps uses high-throughput G1GC (even on 12-thread machines) for maximum FPS
+        let plan_ultra = build_runtime_plan(&hw_zgc, 25, 6144, tmp.path(), BoostPreset::UltraFps);
+        assert!(
+            plan_ultra
+                .extra_jvm_args
+                .iter()
+                .any(|a| a == "-XX:+UseG1GC")
+        );
+        assert!(!plan_ultra.extra_jvm_args.iter().any(|a| a == "-XX:+UseZGC"));
 
         // G1GC machine enables Java 25 Compact Headers + AOT Cache training -> active
         let hw_g1 = HardwareProfile {

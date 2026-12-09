@@ -111,7 +111,7 @@ public final class OxidePerlinBridge {
      */
     public static long compileHandle(Object perlinNoise) {
         OxideNativeBridge bridge = OxideCompanionMod.bridgeOrInit();
-        if (bridge == null || perlinNoise == null) {
+        if (bridge == null || !OxideCompanionMod.isFastReady() || perlinNoise == null) {
             return 0L;
         }
         try {
@@ -123,8 +123,8 @@ public final class OxidePerlinBridge {
             Object ampObj = fAmplitudes.get(perlinNoise);
             int ampCount = ((Integer) mAmpSize.invoke(ampObj)).intValue();
             int count = Math.min(octaves.length, ampCount);
-            if (count <= 1) {
-                // Single-octave Perlin stays fast in JIT without FFM boundary
+            if (count < 3) {
+                // 1–2 octave Perlin stays fastest inlined in HotSpot C2 without crossing FFM
                 return 0L;
             }
 
@@ -152,7 +152,7 @@ public final class OxidePerlinBridge {
                     active++;
                 }
             }
-            if (active < 2) {
+            if (active < 3) {
                 return 0L;
             }
 
@@ -255,7 +255,7 @@ public final class OxidePerlinBridge {
      */
     public static long compileBlendedNoise(Object blendedNoise) {
         OxideNativeBridge bridge = OxideCompanionMod.bridgeOrInit();
-        if (bridge == null || blendedNoise == null) {
+        if (bridge == null || !OxideCompanionMod.isFastReady() || blendedNoise == null) {
             return 0L;
         }
         try {
@@ -376,7 +376,7 @@ public final class OxidePerlinBridge {
      */
     public static long compilePerlinSimplex(Object perlinSimplex) {
         OxideNativeBridge bridge = OxideCompanionMod.bridgeOrInit();
-        if (bridge == null || perlinSimplex == null) {
+        if (bridge == null || !OxideCompanionMod.isFastReady() || perlinSimplex == null) {
             return 0L;
         }
         try {
@@ -409,7 +409,7 @@ public final class OxidePerlinBridge {
                     active++;
                 }
             }
-            if (active < 2) {
+            if (active < 3) {
                 return 0L;
             }
 

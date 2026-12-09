@@ -2,6 +2,37 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.9.0] — 2026-12-09
+
+### Performance & Deep Rust Engine (ABI v6 — Major FPS & Startup Recovery)
+- **Fixed 30–40 FPS Regression & Upgraded to Rust ABI v6 + C2 Constant-Folded FFM (`OxideFastHandles`)**:
+  - Moved all hot-path Java 22+ FFM `MethodHandle`s into `static final` fields (`OxideFastHandles`) so HotSpot C2 JIT constant-folds them into direct ~2–4 ns native calls and scalar-replaces Mixin `CallbackInfoReturnable` allocations.
+  - Replaced the old 4,096-block/section reflection loop in `OxideWorldOcclusion` (which burned a full CPU core at 14M dynamic calls/sec) with **`oxidemc_world_set_section_from_bitstorage`**: inspects only the 4–30 unique `PalettedContainer.palette` entries (cached in a zero-sync `IdentityHashMap`) and decodes `SimpleBitStorage.data` (`long[]`) zero-copy in Rust (~1 µs/section, ~500× lower CPU usage).
+  - Eliminated multi-core `LongAdder` contention in `OxideMetrics` by batching hot noise/biome counters in a `ThreadLocal<int[]>` flushed every 256 samples.
+  - Added ABI v6 zero-copy batch kernels (`oxidemc_blended_noise_sample_batch` hooked into `BlendedNoise.fillArray`, `oxidemc_perlin_sample_batch`, `oxidemc_normal_noise_sample_batch`, `oxidemc_perlin_simplex_sample_batch`, `oxidemc_biome_voronoi_corners_batch`) plus direct BitStorage block-count (`oxidemc_count_section_blocks_from_bitstorage`) and 256-column heightmap (`oxidemc_compute_heightmap_from_bitstorage`) kernels, and precomputed power-of-two reciprocals replacing 40 FP divisions per `BlendedNoise` sample.
+- **Fixed Slow Windows/Linux Game Loading & Starvation**:
+  - Overhauled `OxideThreadGovernor` to wait 10s for bootstrap/resource-reload completion and never demote `Worker-Main-*` / `IO-Worker-*` to `MIN_PRIORITY` (preventing Win32 strict-priority starvation that stretched Windows world loads to 5+ minutes).
+  - Switched `Ultra FPS` / `Balanced` presets from ZGC (whose load barriers cost 15–25% peak FPS on 4–6 GB heaps) to high-throughput tuned G1GC (`8M` regions on ≤4 GB heaps, `16M` on >4 GB); kept Generational ZGC for `Low Latency` on `≥ 8` threads & `≥ 6 GB` RAM; made Java 25 AOT Cache opt-in by default so Fabric instances don't get stuck in slow training runs.
+  - Sped up launch prep across Windows & Linux: O(1) direct managed Temurin Java lookup, bounded depth (`<=2`) runtime scan, `CREATE_NO_WINDOW` on Windows `java.exe` probes & launch, removed synchronous UI-thread Java re-scan after launch, raised default download concurrency to `24` (up to `48`), added `tcp_nodelay(true)`, pre-filtered cached files in one blocking scan, and throttled progress UI updates to 50 ms.
+
+### Cross-Platform & Windows Fixes
+- **Fixed Windows Self-Updater & Auto-Restart (`oxidemc-core::updater` + `oxidemc.iss`)**:
+  - Replaced direct `Command::new(setup.exe)` (which failed with `ERROR_ELEVATION_REQUIRED` / `os error 740` or file-in-use sharing violations on `oxidemc.exe` / `oxidemc_native.dll`) with a detached, hidden, zero-injection PowerShell handoff reading paths via environment variables: waits for the running launcher PID to exit, runs Inno Setup silently with automatic `-Verb RunAs` fallback when installed in `Program Files`, preserves `/DIR=...`, and auto-relaunches the updated `oxidemc.exe`.
+  - Added cross-platform exponential-backoff `rename_with_retry` / `rename_with_retry_async` to prevent transient Windows Defender AV locks (`os error 5/32`) from breaking `.part` downloads and atomic config writes.
+  - Added BOM-safe strict-hex `SHA256SUMS.txt` parsing.
+- **Real Windows & macOS Hardware Detection (`oxidemc-boost::hardware`)**:
+  - Added native Win32 FFI (`GlobalMemoryStatusEx` + `EnumDisplayDevicesW`) and macOS `sysctl` hardware detection so Windows gaming PCs are no longer misclassified as 8 GB generic low-end machines.
+
+### Security Hardening
+- **Wait-Free Generational FFI Handle Table (`oxidemc-native::handles`)**: Eliminated raw pointer casts across C FFI boundaries, preventing Use-After-Free, double-free, and wild-handle crashes with RCU-style quiescent reclamation; added pointer alignment, batch cap (`MAX_FFI_BATCH`), and NaN/Inf guards across FFI kernels.
+- **Per-Redirect SSRF Enforcement & Hardened Archives**: Enforced HTTPS + private/local IP blocking on every HTTP redirect hop, post-redirect host allowlist checks on updater/image downloads, streaming 2 MiB caps in Rhai `mc.http_get_json`, `MAX_ARCHIVE_ENTRIES` enforcement on native JAR extraction, cross-platform Windows drive/backslash/NUL blocking in `safe_join`, and blocked `-Doxidemc.native.lib=` / `-Djava.library.path=` injection in `validate_safe_jvm_args`.
+
+### UI Polish & i18n Fixes
+- **Zero Frame Overflow Across All Views**: Added responsive `Row::wrap()` toolbars, `text::Wrapping::WordOrGlyph`, container `.clip(true)`, cleaner panel proportions (sidebar `218 px`, instance list `246 px`, automation pane `248 px`), 2-tier Instance Hero + stacked RAM sliders, and a `960×620` minimum window size.
+- **Eliminated Remaining Vietnamese Leaks in English Mode**: Translated hardcoded Vietnamese messages in `oxidemc-core::auth`, `oxidemc-core::instance`, and `oxidemc-script::engine` into clean English.
+
+---
+
 ## [0.8.0] — 2026-12-08
 
 ### Added
