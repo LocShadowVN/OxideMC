@@ -17,7 +17,6 @@ repository = "https://github.com/LocShadowVN/OxideMC"
 description = "100% Pure Rust Minecraft Launcher with OxideBoost Ultra-FPS runtime, Modrinth store, and Rhai automation"
 
 [workspace.dependencies]
-anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

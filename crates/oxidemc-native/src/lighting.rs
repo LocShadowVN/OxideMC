@@ -10,18 +10,15 @@ pub const DATA_LAYER_NIBBLES: usize = 4096;
 /// auto-vectorizable `u64` OR-reduction loop (~15 ns for a 2,048-byte light section).
 #[inline]
 pub fn datalayer_is_empty(data: &[u8]) -> bool {
-    let mut chunks = data.chunks_exact(8);
+    let (chunks, remainder) = data.as_chunks::<8>();
     let mut acc = 0u64;
-    for chunk in &mut chunks {
-        let word = u64::from_ne_bytes([
-            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-        ]);
-        acc |= word;
+    for chunk in chunks {
+        acc |= u64::from_ne_bytes(*chunk);
     }
     if acc != 0 {
         return false;
     }
-    chunks.remainder().iter().all(|&b| b == 0)
+    remainder.iter().all(|&b| b == 0)
 }
 
 /// Fill an entire 4-bit `DataLayer` with a uniform light level (`0..=15`).
