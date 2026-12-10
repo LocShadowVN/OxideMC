@@ -164,6 +164,7 @@ pub struct LaunchSpec {
     pub game_args: Vec<String>,
     pub env_vars: HashMap<String, String>,
     pub wrapper_bin: Option<String>,
+    pub prepare_summary: String,
 }
 
 impl LaunchSpec {
@@ -468,29 +469,33 @@ async fn prepare_launch_inner(
     progress_tx: Option<mpsc::UnboundedSender<DownloadProgress>>,
     verify_strict: bool,
 ) -> CoreResult<LaunchSpec> {
-    let send_stage = |label: &str| {
+    let t_total = std::time::Instant::now();
+    let send_stage = |step: usize, label: &str| {
         if let Some(tx) = &progress_tx {
             let _ = tx.send(DownloadProgress {
-                completed_files: 0,
-                total_files: 1,
+                completed_files: step,
+                total_files: 5,
                 downloaded_bytes: 0,
-                current_label: label.to_string(),
+                current_label: format!("[{step}/5] {label}"),
             });
         }
     };
 
-    send_stage(&format!(
-        "Loading Minecraft {} metadata...",
-        instance.mc_version
-    ));
+    let t_meta = std::time::Instant::now();
+    send_stage(
+        1,
+        &format!("Loading Minecraft {} metadata...", instance.mc_version),
+    );
     let details = fetch_version_details(http, paths, &instance.mc_version).await?;
+    let meta_ms = t_meta.elapsed().as_millis();
 
     // 1. Resolve Mod Loader profile (disk-cached Fabric / Quilt profile avoids network latency)
+    let t_loader = std::time::Instant::now();
     let loader_profile = if instance.loader != crate::instance::ModLoader::Vanilla {
-        send_stage(&format!(
-            "Loading {} profile...",
-            instance.loader.display_name()
-        ));
+        send_stage(
+            1,
+            &format!("Loading {} profile...", instance.loader.display_name()),
+        );
         fetch_loader_profile_cached(
             http,
             paths,
@@ -503,12 +508,15 @@ async fn prepare_launch_inner(
     } else {
         None
     };
+    let loader_ms = t_loader.elapsed().as_millis();
 
-    // 2. Resolve Java Runtime (auto-download Adoptium JRE if enabled & missing)
+    // 2. Resolve Java Runtime (O(1) managed/cached lookup -> auto-download Adoptium JRE if missing)
+    let t_java = std::time::Instant::now();
     let required_major = required_java_major(
         &instance.mc_version,
         details.java_version.as_ref().map(|j| j.major_version),
     );
+    send_stage(2, &format!("Checking Java {required_major} runtime..."));
     let (java_bin, java_major) = resolve_java_for_launch(
         http,
         paths,
@@ -518,6 +526,7 @@ async fn prepare_launch_inner(
         progress_tx.clone(),
     )
     .await?;
+    let java_ms = t_java.elapsed().as_millis();
 
     // 3. Collect downloads: client JAR + libraries + natives + loader libraries
     let mut tasks: Vec<DownloadTask> = Vec::new();
@@ -651,7 +660,8 @@ async fn prepare_launch_inner(
     classpath_entries.push(("client".to_string(), client_jar));
 
     // Download libraries & client JAR concurrently (fast size check on normal launch, strict SHA-1 on repair)
-    send_stage("Downloading libraries & Minecraft client...");
+    let t_libs = std::time::Instant::now();
+    send_stage(3, "Verifying libraries & Minecraft client...");
     if verify_strict {
         download_batch(
             http.clone(),
@@ -669,9 +679,11 @@ async fn prepare_launch_inner(
         )
         .await?;
     }
+    let libs_ms = t_libs.elapsed().as_millis();
 
     // 4. Download asset index & assets (fast verified stamp skips 4000 stat() calls on warm launches)
-    send_stage("Verifying game assets...");
+    let t_assets = std::time::Instant::now();
+    send_stage(4, "Verifying game assets...");
     let index_path = paths
         .assets_dir()
         .join("indexes")
@@ -751,8 +763,10 @@ async fn prepare_launch_inner(
         }
         let _ = tokio::fs::write(&asset_stamp_path, &expected_stamp).await;
     }
+    let assets_ms = t_assets.elapsed().as_millis();
 
     // 5. Extract native libraries into instance/natives (fingerprinted to skip redundant 20MB unzip on repeat launches)
+    let t_natives = std::time::Instant::now();
     let game_dir = instance.game_dir(paths);
     let natives_dir = game_dir.join("natives");
     tokio::fs::create_dir_all(&natives_dir).await?;
@@ -766,7 +780,7 @@ async fn prepare_launch_inner(
             && dir_has_shared_native_libs(&natives_dir);
 
         if !natives_up_to_date {
-            send_stage("Extracting native libraries...");
+            send_stage(5, "Extracting native libraries...");
             let natives_dir_clone = natives_dir.clone();
             tokio::task::spawn_blocking(move || -> CoreResult<()> {
                 for jar in native_jars {
@@ -782,6 +796,8 @@ async fn prepare_launch_inner(
             let _ = tokio::fs::write(&fp_path, &natives_fp).await;
         }
     }
+    let natives_ms = t_natives.elapsed().as_millis();
+    send_stage(5, "Starting Minecraft...");
 
     // 6. Build JVM and Game arguments
     let cp_sep = if cfg!(windows) { ";" } else { ":" };
@@ -895,6 +911,18 @@ async fn prepare_launch_inner(
         .map(|p| p.main_class.clone())
         .unwrap_or(details.main_class);
 
+    let total_ms = t_total.elapsed().as_millis();
+    let prepare_summary = format!(
+        "Prepare {:.2}s (meta {}ms, loader {}ms, java {}ms, libs {}ms, assets {}ms, natives {}ms)",
+        total_ms as f64 / 1000.0,
+        meta_ms,
+        loader_ms,
+        java_ms,
+        libs_ms,
+        assets_ms,
+        natives_ms
+    );
+
     Ok(LaunchSpec {
         java_bin,
         java_major,
@@ -904,6 +932,7 @@ async fn prepare_launch_inner(
         game_args,
         env_vars: HashMap::new(),
         wrapper_bin: None,
+        prepare_summary,
     })
 }
 
@@ -941,7 +970,7 @@ async fn resolve_java_for_launch(
         .unwrap_or(required_major);
         return Ok((p.clone(), major));
     }
-    // O(1) fast path: check launcher-managed portable Temurin matching `required_major` directly
+    // O(1) fast path 1: check launcher-managed portable Temurin matching `required_major` directly
     // without spawning `java -version` across every JVM on the host OS.
     let managed_dir = paths
         .runtimes_dir()
@@ -949,11 +978,33 @@ async fn resolve_java_for_launch(
     if let Some(fast_bin) = crate::java::find_java_bin_under(&managed_dir) {
         return Ok((fast_bin, required_major));
     }
+    // O(1) fast path 2: reuse cached resolved system Java path for `required_major` (avoids spawning
+    // `java.exe -version` across Program Files & Windows Defender scans on every launch).
+    let java_cache_path = paths.meta_dir().join("java_resolved.json");
+    if let Ok(raw) = std::fs::read_to_string(&java_cache_path)
+        && let Ok(map) = serde_json::from_str::<HashMap<String, (PathBuf, u32)>>(&raw)
+        && let Some((cached_bin, cached_major)) = map.get(&required_major.to_string())
+        && cached_bin.is_file()
+    {
+        return Ok((cached_bin.clone(), *cached_major));
+    }
     let runtimes_dir = paths.runtimes_dir();
     let discovered = tokio::task::spawn_blocking(move || discover_java_runtimes(&runtimes_dir))
         .await
         .unwrap_or_default();
     if let Some(best) = select_best_java(&discovered, required_major) {
+        let mut map = std::fs::read_to_string(&java_cache_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<HashMap<String, (PathBuf, u32)>>(&s).ok())
+            .unwrap_or_default();
+        map.insert(
+            required_major.to_string(),
+            (best.path.clone(), best.major_version),
+        );
+        if let Ok(json) = serde_json::to_string(&map) {
+            let _ = std::fs::create_dir_all(paths.meta_dir());
+            let _ = std::fs::write(&java_cache_path, json);
+        }
         return Ok((best.path, best.major_version));
     }
     if config.auto_download_java {

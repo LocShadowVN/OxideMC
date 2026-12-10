@@ -50,6 +50,7 @@ public final class OxidePerlinBridge {
     private static Field fSimplexPerm;
     private static Field fSimplexXo;
     private static Field fSimplexYo;
+    private static volatile Field fSingleSimplexPerm;
 
     public record NormalNoiseData(long firstHandle, long secondHandle, double valueFactor) {}
 
@@ -429,6 +430,50 @@ public final class OxidePerlinBridge {
                     CLEANER.register(perlinSimplex, () -> {
                         try {
                             bridge.perlinSimplexFree(handle);
+                        } catch (Throwable ignored) {}
+                    });
+                }
+                return handle;
+            }
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    /**
+     * Compile a single-octave Minecraft `SimplexNoise` (2D & 3D) into a safe generational Rust handle (`0L` on fallback).
+     */
+    public static long compileSingleSimplex(Object simplexNoise) {
+        OxideNativeBridge bridge = OxideCompanionMod.bridgeOrInit();
+        if (bridge == null || !OxideCompanionMod.isFastReady() || simplexNoise == null) {
+            return 0L;
+        }
+        try {
+            Field fPerm = fSingleSimplexPerm;
+            if (fPerm == null) {
+                synchronized (OxidePerlinBridge.class) {
+                    fPerm = fSingleSimplexPerm;
+                    if (fPerm == null) {
+                        fPerm = simplexNoise.getClass().getDeclaredField("p");
+                        fPerm.setAccessible(true);
+                        fSingleSimplexPerm = fPerm;
+                    }
+                }
+            }
+            int[] pInt = (int[]) fPerm.get(simplexNoise);
+            if (pInt == null || pInt.length < 256) {
+                return 0L;
+            }
+            byte[] perm = new byte[256];
+            for (int i = 0; i < 256; i++) {
+                perm[i] = (byte) (pInt[i] & 255);
+            }
+            try (Arena local = Arena.ofConfined()) {
+                long handle = bridge.simplexCreate(local.allocateFrom(ValueLayout.JAVA_BYTE, perm));
+                if (handle != 0L) {
+                    CLEANER.register(simplexNoise, () -> {
+                        try {
+                            bridge.simplexFree(handle);
                         } catch (Throwable ignored) {}
                     });
                 }

@@ -26,7 +26,7 @@ public abstract class OxideDebugHudMixin {
         LevelChunk serverChunk,
         CallbackInfo ci
     ) {
-        if (displayer != null) {
+        if (displayer != null && OxideMetrics.claimHudFrame()) {
             displayer.addLine(OxideMetrics.hudHeader());
             displayer.addLine(OxideMetrics.hudDetails());
         }

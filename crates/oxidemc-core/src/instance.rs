@@ -379,7 +379,7 @@ impl<'a> InstanceManager<'a> {
             format!("{filename}.disabled")
         };
         let dst = crate::modrinth::safe_join(&dir, &new_name)?;
-        std::fs::rename(src, dst)?;
+        crate::security::rename_with_retry(&src, &dst)?;
         Ok(new_name)
     }
 

@@ -2,6 +2,35 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.10.0] — 2026-12-10
+
+### Deep Rust-in-Minecraft Engine (ABI v7 — 50 FFI Symbols & 17 Self-Verifying Mixins)
+- **New `oxidemc-native` ABI v7 Deep Subsystems**:
+  - **SIMD 4-Bit Chunk Lighting `DataLayer` (`lighting.rs` + `RustDataLayerMixin`)**: Zero-copy `critical(true)` `oxidemc_datalayer_fill`, `is_empty`, `copy`, and `unpack_4096` accelerating `net.minecraft.world.level.chunk.DataLayer.packFilled` in ~20 ns.
+  - **Direct BitStorage Chunk-Section Block Counting (`RustChunkSectionCountsMixin` + `OxideChunkSectionBridge`)**: Replaces `LevelChunkSection.recalcBlockCounts()`'s 4,096-block Java loop with ~0.8 µs Rust BitStorage scanning with 100% bit-exact vanilla block & fluid count parity (`FLAG_NON_EMPTY_FLUID`).
+  - **2D & 3D `SimplexNoise` (`RustSimplexNoiseMixin`) & 3D Trilinear `NoiseChunk` Cell Fill**: Added `simplex_noise_3d`, generational `CompiledSimplexNoise` handles, and `oxidemc_trilinear_cell_fill`.
+  - **Pure-Rust RFC 1950 Zlib Codec (`compression.rs`)** with 16 MiB zip-bomb bounds + **SoA AABB Broadphase & Distance-Squared Culling (`physics.rs`)**.
+  - **Fixed MC 26.3 F3 HUD & Standard Fabric Entrypoint**: Implemented `ClientModInitializer` directly on `OxideCompanionMod` and added dual-entry frame-deduplicated F3 HUD injection (`OxideDebugFpsHudMixin` on `DebugEntryFps` + `OxideDebugHudMixin` on `DebugEntryMemory`).
+  - Expanded Settings CPU Benchmark with `LightLayer` (M layers/s) and `Zlib` (MB/s) metrics.
+
+### Windows 5-Minute Launch Fixes & MC 26.3 Low-End FPS Boost
+- **Root-Cause Fixes for Slow Windows Game Launches**:
+  - **Automatic Legacy Config Migration (`config_version = 1`)**: Users upgrading from v0.7/v0.8 no longer keep legacy `enable_aot_cache = true` or `download_concurrency = 12` persisted in `config.toml`; dynamic Mixin loaders (`Fabric` / `Quilt` `KnotClient`) now automatically skip Java 25 AOT Cache training (which stalled Windows launches for 2–4 minutes).
+  - **Eliminated IPv6 SYN Stalls on Windows**: Added `-Djava.net.preferIPv4Stack=true` to OxideBoost runtime plans to prevent 21-second Windows dual-stack IPv6 stalls during Mojang/mod startup checks.
+  - **50% Fewer Windows Defender AV Scans on Assets**: Small checksum-verified assets (`<= 4 MiB`) now verify SHA-1/SHA-512 in RAM and write once directly instead of creating `.part` + renaming.
+  - **Cached Resolved System Java & Non-Blocking Launcher Boot**: `OxideApp::boot()` now discovers Java runtimes asynchronously (<150 ms UI startup) and caches resolved system Java paths in `meta/java_resolved.json` so Windows doesn't re-spawn `java.exe -version` across `Program Files` on every launch.
+  - **Fixed Silent Windows File Overwrite Failures**: Upgraded `sync_companion_mod` (`oxide-companion.jar`), mod toggling (`instance.rs`), and `is_transient_rename_err` (`ERROR_ALREADY_EXISTS = 183`) to retry safely through Windows Defender locks.
+  - **Per-Stage Launch Timing**: Logs exact `Prepare Xs (meta, loader, java, libs, assets, natives)` timings in Console and shows live 5-step progress (`[1/5]`..`[5/5]`).
+- **MC 26.3 Low-End / iGPU FPS Fix (`oxidemc-boost::engine`)**:
+  - Updated `apply_zero_impact_configs` to write modern Minecraft 26.x `options.txt` keys (`graphicsPreset:"fast"`, `cutoutLeaves:false`, `improvedTransparency:false`, `chunkSectionFadeInTime:0.0`, `cloudStatus:"off"`) alongside legacy keys so Intel HD / dual-core laptops actually disable Fancy Cutout Leaves & Smooth Lighting.
+
+### User-Friendly Monochrome UI Refresh
+- **Strictly Monochrome Hairline SVG Icons (`icons.rs`)**: Added crisp single-color Play, Stop, Plus, Folder, Boost, Edit, Refresh, Shield, and Info SVG icons with zero colorful emojis.
+- **1-Click Low-End Hardware Advisor**: Detects dual-core / Intel iGPU / low-RAM machines and offers a 1-click **Apply 720p Boost** (`1280×720` + `Potato PC` + MC 26.3 Fast configs) right inside Instance Details.
+- **Approachable Everyday Controls**: Added inline launch progress bar with percentage & MB in Instance Hero, 1-click Resolution (`720p`/`900p`/`1080p`/`Auto`) & RAM (`2–8 GB`) quick chips, plain-language OxideBoost preset descriptions, collapsible **Advanced JVM & Network Settings**, and a friendly Windows Defender Exclusions tip in Settings.
+
+---
+
 ## [0.9.0] — 2026-12-09
 
 ### Performance & Deep Rust Engine (ABI v6 — Major FPS & Startup Recovery)

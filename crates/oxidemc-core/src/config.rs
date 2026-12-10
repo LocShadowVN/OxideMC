@@ -34,9 +34,14 @@ impl std::fmt::Display for Language {
     }
 }
 
+pub const CURRENT_CONFIG_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LauncherConfig {
+    /// Internal schema version so upgrades from legacy configs (v0.7–v0.8) auto-migrate cleanly.
+    #[serde(default)]
+    pub config_version: u32,
     pub theme: ThemeMode,
     pub language: Language,
     pub default_min_ram_mb: u32,
@@ -62,6 +67,7 @@ pub struct LauncherConfig {
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
+            config_version: CURRENT_CONFIG_VERSION,
             theme: ThemeMode::Dark,
             language: Language::En,
             default_min_ram_mb: 1024,
@@ -91,7 +97,23 @@ impl LauncherConfig {
             return Ok(cfg);
         }
         let raw = std::fs::read_to_string(path)?;
-        let cfg: Self = toml::from_str(&raw)?;
+        // Detect whether legacy TOML omitted `config_version` before serde applies defaults.
+        let has_version_key = raw
+            .lines()
+            .any(|l| l.trim_start().starts_with("config_version"));
+        let mut cfg: Self = toml::from_str(&raw)?;
+        if !has_version_key {
+            cfg.config_version = 0;
+        }
+        if cfg.config_version < CURRENT_CONFIG_VERSION {
+            // Migrate legacy v0.7/v0.8 defaults that caused multi-minute Windows Fabric boot stalls
+            cfg.enable_aot_cache = false;
+            if cfg.download_concurrency <= 12 {
+                cfg.download_concurrency = 24;
+            }
+            cfg.config_version = CURRENT_CONFIG_VERSION;
+            let _ = cfg.save(path);
+        }
         Ok(cfg)
     }
 
@@ -99,5 +121,33 @@ impl LauncherConfig {
         let body = toml::to_string_pretty(self)?;
         crate::security::write_file_atomic(path, body.as_bytes())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn migrates_legacy_config_disabling_aot_and_bumping_concurrency() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(
+            &file,
+            "enable_aot_cache = true\ndownload_concurrency = 12\nboost_preset = \"ultra_fps\"\n",
+        )
+        .unwrap();
+        let loaded = LauncherConfig::load(&file).unwrap();
+        assert_eq!(loaded.config_version, CURRENT_CONFIG_VERSION);
+        assert!(!loaded.enable_aot_cache);
+        assert_eq!(loaded.download_concurrency, 24);
+
+        // Subsequent load must respect explicit user changes once migrated
+        let mut custom = loaded;
+        custom.enable_aot_cache = true;
+        custom.save(&file).unwrap();
+        let reloaded = LauncherConfig::load(&file).unwrap();
+        assert!(reloaded.enable_aot_cache);
     }
 }

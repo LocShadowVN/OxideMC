@@ -23,6 +23,7 @@ public final class OxideMetrics {
 
     private static final LongAdder BITSTORAGE_UNPACKS = new LongAdder();
     private static final LongAdder SECTION_SCANS = new LongAdder();
+    private static final LongAdder LIGHT_OPS = new LongAdder();
     private static final LongAdder PERLIN_SAMPLES = new LongAdder();
     private static final LongAdder NORMAL_NOISE_SAMPLES = new LongAdder();
     private static final LongAdder BLENDED_NOISE_SAMPLES = new LongAdder();
@@ -33,6 +34,7 @@ public final class OxideMetrics {
     private static final LongAdder BLOCK_ENTITIES_CULLED = new LongAdder();
     private static final AtomicInteger THREADS_TUNED = new AtomicInteger();
     private static volatile boolean dfuSkipped;
+    private static long lastHudFrameNs;
 
     private OxideMetrics() {}
 
@@ -46,6 +48,23 @@ public final class OxideMetrics {
 
     public static void incSectionScan() {
         SECTION_SCANS.increment();
+    }
+
+    public static void incLightOp() {
+        LIGHT_OPS.increment();
+    }
+
+    /**
+     * Render-thread deduplication gate so F3 HUD lines render exactly once per frame even when
+     * both `DebugEntryFps` and `DebugEntryMemory` mixins are active on Minecraft 26.x.
+     */
+    public static boolean claimHudFrame() {
+        long now = System.nanoTime();
+        if ((now - lastHudFrameNs) < 4_000_000L) {
+            return false;
+        }
+        lastHudFrameNs = now;
+        return true;
     }
 
     public static void incPerlin() {
@@ -126,11 +145,12 @@ public final class OxideMetrics {
             ? "Rust ABI v" + OxideNativeBridge.EXPECTED_ABI_VERSION
             : "Passive";
         String dfu = dfuSkipped ? " • LazyDFU" : "";
-        return "\u00a7aOxideEngine v0.9.0 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + ")";
+        return "\u00a7aOxideEngine v0.10.0 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + ")";
     }
 
     public static String hudDetails() {
         long chunks = BITSTORAGE_UNPACKS.sum() + SECTION_SCANS.sum();
+        long light = LIGHT_OPS.sum();
         long noise = PERLIN_SAMPLES.sum() + NORMAL_NOISE_SAMPLES.sum()
             + BLENDED_NOISE_SAMPLES.sum() + SIMPLEX_NOISE_SAMPLES.sum();
         long biomes = VORONOI_BIOMES.sum();
@@ -138,8 +158,11 @@ public final class OxideMetrics {
         long culled = ENTITIES_CULLED.sum() + BLOCK_ENTITIES_CULLED.sum();
         int threads = THREADS_TUNED.get();
 
-        StringBuilder sb = new StringBuilder(120);
+        StringBuilder sb = new StringBuilder(140);
         sb.append("\u00a7bRust Ops: \u00a7fChunks ").append(formatCompact(chunks));
+        if (light > 0L) {
+            sb.append(" • Light ").append(formatCompact(light));
+        }
         sb.append(" • Noise ").append(formatCompact(noise));
         if (biomes > 0L) {
             sb.append(" • Biomes ").append(formatCompact(biomes));
@@ -159,9 +182,10 @@ public final class OxideMetrics {
             + BLENDED_NOISE_SAMPLES.sum() + SIMPLEX_NOISE_SAMPLES.sum();
         return String.format(
             Locale.ROOT,
-            "Chunks=%s (Scans=%s), Noise=%s (Perlin=%s, Normal=%s, Blended40=%s, Simplex=%s), Biomes=%s, ParticlesCulled=%s, Occluded=%s, ThreadsTuned=%d, LazyDFU=%s",
+            "Chunks=%s (Scans=%s, Light=%s), Noise=%s (Perlin=%s, Normal=%s, Blended40=%s, Simplex=%s), Biomes=%s, ParticlesCulled=%s, Occluded=%s, ThreadsTuned=%d, LazyDFU=%s",
             formatCompact(BITSTORAGE_UNPACKS.sum()),
             formatCompact(SECTION_SCANS.sum()),
+            formatCompact(LIGHT_OPS.sum()),
             formatCompact(totalNoise),
             formatCompact(PERLIN_SAMPLES.sum()),
             formatCompact(NORMAL_NOISE_SAMPLES.sum()),

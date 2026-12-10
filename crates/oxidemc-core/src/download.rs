@@ -150,6 +150,56 @@ async fn download_once(
     bytes_counter: Option<&Arc<AtomicU64>>,
 ) -> CoreResult<()> {
     let resp = http.get(&task.url).send().await?.error_for_status()?;
+
+    // Fast in-RAM checksum path for small verified assets (<= 4 MiB):
+    // verifies SHA-1/SHA-512 in memory and performs ONE direct write instead of create(.part)+rename,
+    // cutting Windows Defender real-time AV minifilter scans in HALF across 4,000+ Mojang asset files.
+    const DIRECT_WRITE_MAX: u64 = 4 * 1024 * 1024;
+    let use_direct_mem = task.checksum.is_some()
+        && task
+            .expected_size
+            .is_some_and(|s| s > 0 && s <= DIRECT_WRITE_MAX);
+
+    if use_direct_mem {
+        let cap = task.expected_size.unwrap_or(0) as usize;
+        let mut buf = Vec::with_capacity(cap.min(DIRECT_WRITE_MAX as usize));
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let data = chunk?;
+            if (buf.len() + data.len()) as u64 > DIRECT_WRITE_MAX + 65_536 {
+                return Err(CoreError::Api(format!(
+                    "Asset exceeded expected size while streaming: {}",
+                    task.label
+                )));
+            }
+            buf.extend_from_slice(&data);
+            if let Some(counter) = bytes_counter {
+                counter.fetch_add(data.len() as u64, Ordering::Relaxed);
+            }
+        }
+        if let Some(Checksum::Sha1(expected)) = &task.checksum {
+            let actual = hex::encode(Sha1::digest(&buf));
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(CoreError::ChecksumMismatch {
+                    path: task.dest.display().to_string(),
+                    expected: expected.clone(),
+                    actual,
+                });
+            }
+        } else if let Some(Checksum::Sha512(expected)) = &task.checksum {
+            let actual = hex::encode(Sha512::digest(&buf));
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(CoreError::ChecksumMismatch {
+                    path: task.dest.display().to_string(),
+                    expected: expected.clone(),
+                    actual,
+                });
+            }
+        }
+        tokio::fs::write(&task.dest, &buf).await?;
+        return Ok(());
+    }
+
     let tmp_path = task.dest.with_extension(format!(
         "{}.part",
         task.dest

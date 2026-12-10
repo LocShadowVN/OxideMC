@@ -8,7 +8,7 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 
 /**
- * HotSpot C2 Constant-Folded (`static final MethodHandle`) FFM Dispatch Table (ABI v6).
+ * HotSpot C2 Constant-Folded (`static final MethodHandle`) FFM Dispatch Table (ABI v7).
  *
  * Unlike instance-field MethodHandles, `static final MethodHandle` fields are constant-folded by
  * HotSpot C2 JIT into direct inline native calls (~2–4 ns overhead) and allow C2 Escape Analysis
@@ -34,6 +34,13 @@ public final class OxideFastHandles {
     private static final MethodHandle BLENDED_NOISE_SAMPLE_BATCH;
     private static final MethodHandle PERLIN_SIMPLEX_SAMPLE;
     private static final MethodHandle BIOME_VORONOI_CORNER;
+    private static final MethodHandle COUNT_SECTION_BLOCKS_FROM_BITSTORAGE;
+    private static final MethodHandle COMPUTE_HEIGHTMAP_FROM_BITSTORAGE;
+    private static final MethodHandle DATALAYER_IS_EMPTY;
+    private static final MethodHandle DATALAYER_FILL;
+    private static final MethodHandle SIMPLEX_SAMPLE_2D;
+    private static final MethodHandle SIMPLEX_SAMPLE_3D;
+    private static final MethodHandle TRILINEAR_CELL_FILL;
 
     static {
         SymbolLookup lookup = OxideNativeBridge.activeLookup();
@@ -49,6 +56,13 @@ public final class OxideFastHandles {
         MethodHandle mhBlendedBatch = null;
         MethodHandle mhSimplex = null;
         MethodHandle mhVoronoi = null;
+        MethodHandle mhCountBlocks = null;
+        MethodHandle mhHeightmap = null;
+        MethodHandle mhLayerEmpty = null;
+        MethodHandle mhLayerFill = null;
+        MethodHandle mhSimplex2d = null;
+        MethodHandle mhSimplex3d = null;
+        MethodHandle mhTrilinear = null;
 
         if (lookup != null) {
             try {
@@ -155,6 +169,63 @@ public final class OxideFastHandles {
                     ),
                     CRITICAL_NO_HEAP
                 );
+                mhCountBlocks = LINKER.downcallHandle(
+                    lookup.find("oxidemc_count_section_blocks_from_bitstorage").orElseThrow(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_LONG,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG
+                    ),
+                    CRITICAL_HEAP
+                );
+                mhHeightmap = LINKER.downcallHandle(
+                    lookup.find("oxidemc_compute_heightmap_from_bitstorage").orElseThrow(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_BYTE,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS
+                    ),
+                    CRITICAL_HEAP
+                );
+                mhLayerEmpty = LINKER.downcallHandle(
+                    lookup.find("oxidemc_datalayer_is_empty").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_BYTE, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG),
+                    CRITICAL_HEAP
+                );
+                mhLayerFill = LINKER.downcallHandle(
+                    lookup.find("oxidemc_datalayer_fill").orElseThrow(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_BYTE, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_BYTE
+                    ),
+                    CRITICAL_HEAP
+                );
+                mhSimplex2d = LINKER.downcallHandle(
+                    lookup.find("oxidemc_simplex_sample_2d").orElseThrow(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE
+                    ),
+                    CRITICAL_NO_HEAP
+                );
+                mhSimplex3d = LINKER.downcallHandle(
+                    lookup.find("oxidemc_simplex_sample_3d").orElseThrow(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE
+                    ),
+                    CRITICAL_NO_HEAP
+                );
+                mhTrilinear = LINKER.downcallHandle(
+                    lookup.find("oxidemc_trilinear_cell_fill").orElseThrow(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_LONG,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG
+                    ),
+                    CRITICAL_HEAP
+                );
                 ok = true;
             } catch (Throwable ignored) {
                 ok = false;
@@ -172,6 +243,13 @@ public final class OxideFastHandles {
         BLENDED_NOISE_SAMPLE_BATCH = mhBlendedBatch;
         PERLIN_SIMPLEX_SAMPLE = mhSimplex;
         BIOME_VORONOI_CORNER = mhVoronoi;
+        COUNT_SECTION_BLOCKS_FROM_BITSTORAGE = mhCountBlocks;
+        COMPUTE_HEIGHTMAP_FROM_BITSTORAGE = mhHeightmap;
+        DATALAYER_IS_EMPTY = mhLayerEmpty;
+        DATALAYER_FILL = mhLayerFill;
+        SIMPLEX_SAMPLE_2D = mhSimplex2d;
+        SIMPLEX_SAMPLE_3D = mhSimplex3d;
+        TRILINEAR_CELL_FILL = mhTrilinear;
         READY = ok;
     }
 
@@ -254,5 +332,55 @@ public final class OxideFastHandles {
 
     public static int biomeVoronoiCorner(long seed, int x, int y, int z) throws Throwable {
         return (int) BIOME_VORONOI_CORNER.invokeExact(seed, x, y, z);
+    }
+
+    public static long countSectionBlocksFromBitstorage(
+        long[] words, int bits, byte[] paletteFlags, int paletteLen
+    ) throws Throwable {
+        return (long) COUNT_SECTION_BLOCKS_FROM_BITSTORAGE.invokeExact(
+            MemorySegment.ofArray(words), (long) words.length, bits,
+            MemorySegment.ofArray(paletteFlags), (long) paletteLen
+        );
+    }
+
+    public static boolean computeHeightmapFromBitstorage(
+        long[] words, int bits, byte[] paletteMask, int paletteLen, byte[] outHeights256
+    ) throws Throwable {
+        return ((byte) COMPUTE_HEIGHTMAP_FROM_BITSTORAGE.invokeExact(
+            MemorySegment.ofArray(words), (long) words.length, bits,
+            MemorySegment.ofArray(paletteMask), (long) paletteLen,
+            MemorySegment.ofArray(outHeights256)
+        )) != 0;
+    }
+
+    public static boolean dataLayerIsEmpty(byte[] data) throws Throwable {
+        return ((byte) DATALAYER_IS_EMPTY.invokeExact(MemorySegment.ofArray(data), (long) data.length)) != 0;
+    }
+
+    public static boolean dataLayerFill(byte[] data, int nibble) throws Throwable {
+        return ((byte) DATALAYER_FILL.invokeExact(
+            MemorySegment.ofArray(data), (long) data.length, (byte) (nibble & 0x0F)
+        )) != 0;
+    }
+
+    public static double simplexSample2d(long handle, double x, double y) throws Throwable {
+        return (double) SIMPLEX_SAMPLE_2D.invokeExact(handle, x, y);
+    }
+
+    public static double simplexSample3d(long handle, double x, double y, double z) throws Throwable {
+        return (double) SIMPLEX_SAMPLE_3D.invokeExact(handle, x, y, z);
+    }
+
+    public static long trilinearCellFill(
+        int cellW, int cellH,
+        double v000, double v100, double v010, double v110,
+        double v001, double v101, double v011, double v111,
+        double[] out
+    ) throws Throwable {
+        return (long) TRILINEAR_CELL_FILL.invokeExact(
+            (long) cellW, (long) cellH,
+            v000, v100, v010, v110, v001, v101, v011, v111,
+            MemorySegment.ofArray(out), (long) out.length
+        );
     }
 }

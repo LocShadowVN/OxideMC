@@ -11,13 +11,16 @@
 
 pub mod benchmark;
 pub mod biome;
+pub mod compression;
 pub mod ffi;
 pub mod frustum;
 pub mod greedy_mesh;
 pub mod handles;
+pub mod lighting;
 pub mod morton;
 pub mod noise;
 pub mod occlusion;
 pub mod palette;
+pub mod physics;
 
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;

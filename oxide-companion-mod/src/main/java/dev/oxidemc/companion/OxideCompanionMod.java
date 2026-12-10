@@ -2,30 +2,40 @@ package dev.oxidemc.companion;
 
 import dev.oxidemc.bridge.OxideFastHandles;
 import dev.oxidemc.bridge.OxideNativeBridge;
+import net.fabricmc.api.ClientModInitializer;
 
 /**
  * Client entrypoint and lazy Rust FFM initializer for the Oxide Native FFM + Mixin Acceleration Mod.
  *
  * Stacks cleanly alongside Sodium, Lithium, ImmediatelyFast, FerriteCore, and Quilt/Fabric mods:
- * - Java 22+ Project Panama FFM ABI v6 (`liboxidemc_native.so` / `.dll` / `.dylib`)
+ * - Java 22+ Project Panama FFM ABI v7 (`liboxidemc_native.so` / `.dll` / `.dylib`)
  * - C2 constant-folded `static final MethodHandle` dispatch (`OxideFastHandles`)
  * - Self-verifying Mixin hooks (LazyDFU fast boot, zero-copy Rust SimpleBitStorage unpacking,
- *   direct BitStorage occlusion scanner, fused 40-octave BlendedNoise, dual-Perlin NormalNoise,
- *   PerlinSimplexNoise, Voronoi Biome zoom, and lock-free Rust 3D DDA culling).
+ *   direct BitStorage chunk-section block counting & occlusion scanning, SIMD DataLayer lighting,
+ *   fused 40-octave BlendedNoise, dual-Perlin NormalNoise, PerlinSimplexNoise, 2D/3D SimplexNoise,
+ *   Voronoi Biome zoom, lock-free Rust 3D DDA culling, and dual-entry F3 HUD telemetry).
  */
-public final class OxideCompanionMod {
+public final class OxideCompanionMod implements ClientModInitializer {
     public static final int EXPECTED_ABI = OxideNativeBridge.EXPECTED_ABI_VERSION;
     private static volatile OxideNativeRuntime runtime;
     private static volatile boolean fastHandlesReady;
     private static volatile boolean initAttempted;
 
-    public static void onInitializeClient() {
+    @Override
+    public void onInitializeClient() {
+        long t0 = System.nanoTime();
         ensureInitialized();
         OxideThreadGovernor.start();
         if (runtime != null && OxideMixinPlugin.needsWorldOcclusionScanner()) {
             OxideWorldOcclusion.startBackgroundScanner();
         }
-        System.out.println("[OxideCompanion] Active Mixins: " + OxideMixinPlugin.summary());
+        double initMs = (System.nanoTime() - t0) / 1_000_000.0;
+        System.out.printf(
+            java.util.Locale.ROOT,
+            "[OxideCompanion] Client init complete in %.1f ms | Active Mixins: %s%n",
+            initMs,
+            OxideMixinPlugin.summary()
+        );
     }
 
     public static void ensureInitialized() {

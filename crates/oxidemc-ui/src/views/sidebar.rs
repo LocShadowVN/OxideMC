@@ -156,18 +156,25 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     // Active download / update progress widget
     let progress_box: Element<'a, Message> = if let Some(prog) = &app.active_progress {
         let frac = prog.fraction().clamp(0.0, 1.0);
+        let pct = (frac * 100.0).round() as u32;
         container(
             column![
-                text(&prog.current_label)
-                    .size(11)
-                    .color(p.text_secondary)
-                    .wrapping(text::Wrapping::WordOrGlyph),
+                row![
+                    text(&prog.current_label)
+                        .size(11)
+                        .color(p.text_secondary)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .width(Length::Fill),
+                    text(format!("{pct}%")).size(11).color(p.accent),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
                 progress_bar(0.0..=1.0, frac).girth(5.0),
                 text(format!(
                     "{}/{} {}",
                     prog.completed_files,
                     prog.total_files,
-                    i18n.t("steps", "tệp")
+                    i18n.t("steps", "bước")
                 ))
                 .size(11)
                 .color(p.text_muted),

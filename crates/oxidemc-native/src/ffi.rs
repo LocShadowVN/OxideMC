@@ -4,19 +4,22 @@
 
 use crate::ABI_VERSION;
 use crate::biome::{voronoi_biome_corner, voronoi_biome_corners_batch};
+use crate::compression::{zlib_compress, zlib_decompress};
 use crate::frustum::Frustum;
 use crate::greedy_mesh::{GreedyQuad, SECTION_VOLUME, greedy_mesh_section_into};
 use crate::handles::HandleTable;
+use crate::lighting::{datalayer_copy, datalayer_fill, datalayer_is_empty, datalayer_unpack_4096};
 use crate::morton::morton3d_encode;
 use crate::noise::{
-    CompiledBlendedNoise, CompiledPerlinNoise, CompiledPerlinSimplexNoise,
-    NORMAL_NOISE_INPUT_FACTOR, improved_noise_sample,
+    CompiledBlendedNoise, CompiledPerlinNoise, CompiledPerlinSimplexNoise, CompiledSimplexNoise,
+    NORMAL_NOISE_INPUT_FACTOR, improved_noise_sample, trilinear_cell_fill,
 };
 use crate::occlusion::{global_world_grid, is_ray_occluded};
 use crate::palette::{
     compute_heightmap_from_bitstorage, count_section_blocks_from_bitstorage, pack_bitstorage_u32,
     pack_palette_indices, unpack_bitstorage_u32, unpack_palette_indices,
 };
+use crate::physics::{aabb_intersect_batch, distance_sq_filter_batch};
 use std::slice;
 use std::sync::OnceLock;
 
@@ -35,6 +38,11 @@ fn blended_table() -> &'static HandleTable<CompiledBlendedNoise> {
 
 fn simplex_table() -> &'static HandleTable<CompiledPerlinSimplexNoise> {
     static TABLE: OnceLock<HandleTable<CompiledPerlinSimplexNoise>> = OnceLock::new();
+    TABLE.get_or_init(HandleTable::new)
+}
+
+fn single_simplex_table() -> &'static HandleTable<CompiledSimplexNoise> {
+    static TABLE: OnceLock<HandleTable<CompiledSimplexNoise>> = OnceLock::new();
     TABLE.get_or_init(HandleTable::new)
 }
 
@@ -985,20 +993,370 @@ pub unsafe extern "C" fn oxidemc_biome_voronoi_corners_batch(
     voronoi_biome_corners_batch(biome_zoom_seed, s_x, s_y, s_z, s_o)
 }
 
+// ---------------------------------------------------------------------------
+// ABI v7 Deep Lighting, Simplex 3D, Trilinear Cell, Zlib & Broadphase Kernels
+// ---------------------------------------------------------------------------
+
+/// SIMD check whether a 4-bit chunk lighting `DataLayer` (`byte[2048]`) is completely zero.
+///
+/// # Safety
+/// `data` must point to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_datalayer_is_empty(data: *const u8, len: usize) -> u8 {
+    if !valid_ptr_ro(data) || len == 0 || len > 65_536 {
+        return 1;
+    }
+    let slice = unsafe { slice::from_raw_parts(data, len) };
+    u8::from(datalayer_is_empty(slice))
+}
+
+/// Fill a 4-bit chunk lighting `DataLayer` (`byte[2048]`) with uniform nibble `0..=15`.
+///
+/// # Safety
+/// `data` must point to `len` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_datalayer_fill(data: *mut u8, len: usize, nibble: u8) -> u8 {
+    if !valid_ptr_rw(data) || len == 0 || len > 65_536 {
+        return 0;
+    }
+    let slice = unsafe { slice::from_raw_parts_mut(data, len) };
+    datalayer_fill(slice, nibble);
+    1
+}
+
+/// Fast SIMD copy between equal-length chunk lighting `DataLayer` arrays.
+///
+/// # Safety
+/// `src` and `dst` must point to `len` valid bytes (non-overlapping).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_datalayer_copy(src: *const u8, dst: *mut u8, len: usize) -> u8 {
+    if !valid_ptr_ro(src) || !valid_ptr_rw(dst) || len == 0 || len > 65_536 {
+        return 0;
+    }
+    let s = unsafe { slice::from_raw_parts(src, len) };
+    let d = unsafe { slice::from_raw_parts_mut(dst, len) };
+    u8::from(datalayer_copy(s, d))
+}
+
+/// Unpack a 4-bit `DataLayer` (`src_len` bytes) into `dst` (`dst_len` bytes, 2 nibbles/byte).
+///
+/// # Safety
+/// `src` must have `src_len` readable bytes and `dst` `dst_len` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_datalayer_unpack_4096(
+    src: *const u8,
+    src_len: usize,
+    dst: *mut u8,
+    dst_len: usize,
+) -> usize {
+    if !valid_ptr_ro(src) || !valid_ptr_rw(dst) || src_len == 0 || src_len > 65_536 {
+        return 0;
+    }
+    let s = unsafe { slice::from_raw_parts(src, src_len) };
+    let d = unsafe { slice::from_raw_parts_mut(dst, dst_len.min(131_072)) };
+    datalayer_unpack_4096(s, d)
+}
+
+/// Compile a single-octave `SimplexNoise` permutation table (`256` bytes) into a safe generational handle.
+///
+/// # Safety
+/// `perm256` must point to 256 readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_simplex_create(perm256: *const u8) -> u64 {
+    if !valid_ptr_ro(perm256) {
+        return 0;
+    }
+    let perm = unsafe { slice::from_raw_parts(perm256, 256) };
+    let Some(compiled) = CompiledSimplexNoise::from_perm(perm) else {
+        return 0;
+    };
+    single_simplex_table().insert(compiled)
+}
+
+/// Lock-free 2D `SimplexNoise.getValue(x, y)` evaluation (ABI v7+).
+///
+/// # Safety
+/// Safe even on stale/invalid handles (returns `0.0`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_simplex_sample_2d(handle: u64, x: f64, y: f64) -> f64 {
+    unsafe { single_simplex_table().with_ref(handle, |s| s.sample_2d(x, y)) }.unwrap_or(0.0)
+}
+
+/// Lock-free 3D `SimplexNoise.getValue(x, y, z)` evaluation (ABI v7+).
+///
+/// # Safety
+/// Safe even on stale/invalid handles (returns `0.0`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_simplex_sample_3d(handle: u64, x: f64, y: f64, z: f64) -> f64 {
+    unsafe { single_simplex_table().with_ref(handle, |s| s.sample_3d(x, y, z)) }.unwrap_or(0.0)
+}
+
+/// Release a compiled `SimplexNoise` handle safely (idempotent against double-free).
+///
+/// # Safety
+/// Safe for any handle value (`0` or already freed handles are no-ops).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_simplex_free(handle: u64) {
+    single_simplex_table().remove(handle);
+}
+
+/// Batch-fill a 3D trilinear `NoiseChunk` density cell (`cell_w × cell_h × cell_w`).
+///
+/// # Safety
+/// `out` must be aligned and writable for `>= out_len` doubles.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn oxidemc_trilinear_cell_fill(
+    cell_w: usize,
+    cell_h: usize,
+    v000: f64,
+    v100: f64,
+    v010: f64,
+    v110: f64,
+    v001: f64,
+    v101: f64,
+    v011: f64,
+    v111: f64,
+    out: *mut f64,
+    out_len: usize,
+) -> usize {
+    if !valid_ptr_rw(out) || out_len == 0 || out_len > MAX_FFI_BATCH {
+        return 0;
+    }
+    let slice = unsafe { slice::from_raw_parts_mut(out, out_len) };
+    trilinear_cell_fill(
+        cell_w, cell_h, v000, v100, v010, v110, v001, v101, v011, v111, slice,
+    )
+}
+
+/// Compress `src` with pure-Rust RFC 1950 Zlib into `dst` (returns compressed bytes, or `-1` on error/overflow).
+///
+/// # Safety
+/// `src` must hold `src_len` readable bytes and `dst` must hold `dst_cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_zlib_compress(
+    src: *const u8,
+    src_len: usize,
+    dst: *mut u8,
+    dst_cap: usize,
+    level: u32,
+) -> i64 {
+    const MAX_IO: usize = 16 * 1024 * 1024;
+    if !valid_ptr_ro(src)
+        || !valid_ptr_rw(dst)
+        || src_len == 0
+        || dst_cap == 0
+        || src_len > MAX_IO
+        || dst_cap > MAX_IO
+    {
+        return -1;
+    }
+    let s = unsafe { slice::from_raw_parts(src, src_len) };
+    let d = unsafe { slice::from_raw_parts_mut(dst, dst_cap) };
+    match zlib_compress(s, d, level) {
+        Some(n) => n as i64,
+        None => -1,
+    }
+}
+
+/// Decompress pure-Rust RFC 1950 Zlib `src` into `dst` (returns decompressed bytes, or `-1` on error/overflow).
+///
+/// # Safety
+/// `src` must hold `src_len` readable bytes and `dst` must hold `dst_cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_zlib_decompress(
+    src: *const u8,
+    src_len: usize,
+    dst: *mut u8,
+    dst_cap: usize,
+) -> i64 {
+    const MAX_IO: usize = 16 * 1024 * 1024;
+    if !valid_ptr_ro(src)
+        || !valid_ptr_rw(dst)
+        || src_len == 0
+        || dst_cap == 0
+        || src_len > MAX_IO
+        || dst_cap > MAX_IO
+    {
+        return -1;
+    }
+    let s = unsafe { slice::from_raw_parts(src, src_len) };
+    let d = unsafe { slice::from_raw_parts_mut(dst, dst_cap) };
+    match zlib_decompress(s, d) {
+        Some(n) => n as i64,
+        None => -1,
+    }
+}
+
+/// Batch SoA AABB broadphase intersection filter writing matching indices into `out_indices`.
+///
+/// # Safety
+/// Coordinate arrays must hold `>= count` aligned `f64`s and `out_indices` `>= out_cap` aligned `i32`s.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn oxidemc_aabb_intersect_batch(
+    q_min_x: f64,
+    q_min_y: f64,
+    q_min_z: f64,
+    q_max_x: f64,
+    q_max_y: f64,
+    q_max_z: f64,
+    min_xs: *const f64,
+    min_ys: *const f64,
+    min_zs: *const f64,
+    max_xs: *const f64,
+    max_ys: *const f64,
+    max_zs: *const f64,
+    count: usize,
+    out_indices: *mut i32,
+    out_cap: usize,
+) -> usize {
+    if !valid_ptr_ro(min_xs)
+        || !valid_ptr_ro(min_ys)
+        || !valid_ptr_ro(min_zs)
+        || !valid_ptr_ro(max_xs)
+        || !valid_ptr_ro(max_ys)
+        || !valid_ptr_ro(max_zs)
+        || !valid_ptr_rw(out_indices)
+        || count == 0
+        || out_cap == 0
+        || count > MAX_FFI_BATCH
+        || out_cap > MAX_FFI_BATCH
+    {
+        return 0;
+    }
+    let min_x = unsafe { slice::from_raw_parts(min_xs, count) };
+    let min_y = unsafe { slice::from_raw_parts(min_ys, count) };
+    let min_z = unsafe { slice::from_raw_parts(min_zs, count) };
+    let max_x = unsafe { slice::from_raw_parts(max_xs, count) };
+    let max_y = unsafe { slice::from_raw_parts(max_ys, count) };
+    let max_z = unsafe { slice::from_raw_parts(max_zs, count) };
+    let out = unsafe { slice::from_raw_parts_mut(out_indices, out_cap) };
+    aabb_intersect_batch(
+        q_min_x, q_min_y, q_min_z, q_max_x, q_max_y, q_max_z, min_x, min_y, min_z, max_x, max_y,
+        max_z, out,
+    )
+}
+
+/// Batch squared-distance filter writing `1` (within range) or `0` (culled) into `out_mask`.
+///
+/// # Safety
+/// Coordinate arrays must hold `>= count` aligned `f64`s and `out_mask` `>= count` bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn oxidemc_distance_sq_filter_batch(
+    cx: f64,
+    cy: f64,
+    cz: f64,
+    max_dist_sq: f64,
+    xs: *const f64,
+    ys: *const f64,
+    zs: *const f64,
+    count: usize,
+    out_mask: *mut u8,
+) -> usize {
+    if !valid_ptr_ro(xs)
+        || !valid_ptr_ro(ys)
+        || !valid_ptr_ro(zs)
+        || !valid_ptr_rw(out_mask)
+        || count == 0
+        || count > MAX_FFI_BATCH
+    {
+        return 0;
+    }
+    let sx = unsafe { slice::from_raw_parts(xs, count) };
+    let sy = unsafe { slice::from_raw_parts(ys, count) };
+    let sz = unsafe { slice::from_raw_parts(zs, count) };
+    let mask = unsafe { slice::from_raw_parts_mut(out_mask, count) };
+    distance_sq_filter_batch(cx, cy, cz, max_dist_sq, sx, sy, sz, mask)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn ffi_handles_reject_forged_and_double_free_safely() {
-        assert_eq!(oxidemc_abi_version(), 6);
+        assert_eq!(oxidemc_abi_version(), 7);
         unsafe {
             assert_eq!(oxidemc_perlin_sample(0xDEAD_BEEF_1234, 1.0, 2.0, 3.0), 0.0);
             assert_eq!(oxidemc_blended_noise_sample(0xCAFE_BABE, 1, 64, 1), 0.0);
             assert_eq!(oxidemc_perlin_simplex_sample(999_999, 1.0, 2.0, 1), 0.0);
+            assert_eq!(oxidemc_simplex_sample_3d(777_777, 1.0, 2.0, 3.0), 0.0);
             oxidemc_perlin_free(0xDEAD_BEEF_1234);
             oxidemc_blended_noise_free(0xCAFE_BABE);
             oxidemc_perlin_simplex_free(999_999);
+            oxidemc_simplex_free(777_777);
+        }
+    }
+
+    #[test]
+    fn ffi_v7_lighting_simplex3d_zlib_and_broadphase_work() {
+        let mut layer = [0u8; 2048];
+        let mut perm = [0u8; 256];
+        for (i, slot) in perm.iter_mut().enumerate() {
+            *slot = ((i * 29 + 7) & 255) as u8;
+        }
+        unsafe {
+            assert_eq!(oxidemc_datalayer_is_empty(layer.as_ptr(), layer.len()), 1);
+            assert_eq!(
+                oxidemc_datalayer_fill(layer.as_mut_ptr(), layer.len(), 15),
+                1
+            );
+            assert_eq!(oxidemc_datalayer_is_empty(layer.as_ptr(), layer.len()), 0);
+            let mut layer_copy = [0u8; 2048];
+            assert_eq!(
+                oxidemc_datalayer_copy(layer.as_ptr(), layer_copy.as_mut_ptr(), 2048),
+                1
+            );
+            assert_eq!(layer_copy, layer);
+
+            let sh = oxidemc_simplex_create(perm.as_ptr());
+            assert_ne!(sh, 0);
+            let v2 = oxidemc_simplex_sample_2d(sh, 1.5, -2.25);
+            let v3 = oxidemc_simplex_sample_3d(sh, 1.5, 64.0, -2.25);
+            assert!(v2.is_finite() && v3.is_finite());
+            oxidemc_simplex_free(sh);
+            assert_eq!(oxidemc_simplex_sample_3d(sh, 1.5, 64.0, -2.25), 0.0);
+
+            let mut cell = [0.0f64; 128];
+            assert_eq!(
+                oxidemc_trilinear_cell_fill(
+                    4,
+                    8,
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    cell.as_mut_ptr(),
+                    128
+                ),
+                128
+            );
+            assert!((cell[0] - 0.0).abs() < 1e-12);
+
+            let mut comp = [0u8; 4096];
+            let mut decomp = [0u8; 2048];
+            let c = oxidemc_zlib_compress(
+                layer.as_ptr(),
+                layer.len(),
+                comp.as_mut_ptr(),
+                comp.len(),
+                4,
+            );
+            assert!(c > 0);
+            let d = oxidemc_zlib_decompress(
+                comp.as_ptr(),
+                c as usize,
+                decomp.as_mut_ptr(),
+                decomp.len(),
+            );
+            assert_eq!(d, 2048);
+            assert_eq!(decomp, layer);
         }
     }
 

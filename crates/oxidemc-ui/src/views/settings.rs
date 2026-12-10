@@ -1,7 +1,9 @@
 use crate::app::{Message, OxideApp};
 use crate::i18n::Labeled;
+use crate::icons::{self, MonoIcon};
 use crate::theme::{
-    Palette, card_style, console_well, input_style, primary_button, secondary_button, subtle_box,
+    Palette, card_style, console_well, ghost_button, input_style, primary_button, secondary_button,
+    subtle_box,
 };
 use crate::views::{divider, neutral_tag, pill};
 use iced::widget::{
@@ -468,18 +470,67 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             ]
             .spacing(12)
             .align_y(Alignment::Center),
-            toggler(app.config.enable_aot_cache)
-                .label(i18n.t(
-                    "Enable Java 25 AOT Cache (optional; faster repeat boots on vanilla/static modpacks)",
-                    "Bật Java 25 AOT Cache (tùy chọn; tăng tốc khởi động lại trên bản cố định mod)"
-                ))
-                .on_toggle(Message::EnableAotCacheToggled),
+            text(match app.active_boost_preset() {
+                BoostPreset::UltraFps => i18n.t(
+                    "Best for mid/high-end PCs: high-throughput G1GC + Rust ABI v7 kernels for maximum peak FPS.",
+                    "Phù hợp máy tầm trung/mạnh: G1GC thông lượng cao + nhân Rust ABI v7 cho FPS đỉnh cao nhất."
+                ),
+                BoostPreset::PotatoPc => i18n.t(
+                    "Best for dual-core CPUs, Intel HD iGPUs, or <=8 GB RAM: minimizes GPU fillrate & thread contention.",
+                    "Phù hợp CPU 2 nhân, card tích hợp Intel HD hoặc RAM <=8 GB: giảm mạnh tải GPU và nghẽn luồng."
+                ),
+                BoostPreset::Balanced => i18n.t(
+                    "Balanced stability, RAM deduplication, and smooth frame pacing for general play.",
+                    "Cân bằng ổn định, tiết kiệm RAM và mượt khung hình cho chơi thông thường."
+                ),
+                BoostPreset::LowLatency => i18n.t(
+                    "Uses Generational ZGC on >=8-thread / >=6 GB heap systems for sub-millisecond GC pauses.",
+                    "Bật Generational ZGC trên máy >=8 luồng / >=6 GB heap để gần như không khựng GC."
+                ),
+            })
+            .size(11)
+            .color(p.text_muted)
+            .wrapping(text::Wrapping::WordOrGlyph),
             toggler(app.config.auto_sync_companion_mod)
                 .label(i18n.t(
-                    "Auto-sync OxideEngine Rust Mod (Java 22+ FFM + C2 FastHandles + Mixins + F3 HUD)",
-                    "Tự đồng bộ Mod Rust OxideEngine (Java 22+ FFM + C2 FastHandles + Mixin + HUD F3)"
+                    "Auto-sync OxideEngine Rust Mod (Java 22+ FFM + C2 FastHandles + 17 Mixins + F3 HUD)",
+                    "Tự đồng bộ Mod Rust OxideEngine (Java 22+ FFM + C2 FastHandles + 17 Mixin + HUD F3)"
                 ))
                 .on_toggle(Message::AutoSyncCompanionToggled),
+            container(
+                row![
+                    icons::render(MonoIcon::Info, 15.0, p.text_secondary),
+                    column![
+                        text(i18n.t(
+                            "Faster Windows Launch Tip",
+                            "Mẹo vào game nhanh hơn trên Windows"
+                        ))
+                        .size(12)
+                        .color(p.text),
+                        text(i18n.t(
+                            "Windows Defender scans Minecraft .jar & asset files on launch. Adding the OxideMC data folder to Windows Security Exclusions can cut boot time from 3–5 min down to ~20s.",
+                            "Windows Defender thường quét hàng nghìn tệp .jar/assets khi mở game. Thêm thư mục dữ liệu OxideMC vào mục loại trừ (Exclusions) của Windows Security giúp rút thời gian vào game từ 3–5 phút xuống ~20 giây."
+                        ))
+                        .size(11)
+                        .color(p.text_muted)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    button(text(i18n.t("Open Folder", "Mở thư mục")).size(12))
+                        .padding([6, 11])
+                        .style(ghost_button(p))
+                        .on_press(Message::OpenDataDir),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .wrap()
+                .vertical_spacing(6),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .clip(true)
+            .style(subtle_box(p)),
             container(
                 column![
                     row![
@@ -595,29 +646,67 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             .spacing(12)
             .align_y(Alignment::Center),
             row![
-                text(format!(
-                    "{}: {}",
-                    i18n.t("Parallel Downloads", "Luồng tải song song"),
-                    app.config.download_concurrency
-                ))
-                .size(13)
-                .color(p.text_secondary)
-                .width(Length::Fixed(190.0)),
-                slider(2..=48, app.config.download_concurrency as u32, |v| {
-                    Message::DownloadConcurrencyChanged(v as usize)
-                })
-                .width(Length::Fill),
+                text(i18n.t("Advanced JVM & Network Settings", "Cài đặt nâng cao (JVM & Mạng)"))
+                    .size(13)
+                    .color(p.text_secondary)
+                    .width(Length::Fill),
+                button(
+                    text(if app.show_advanced_settings {
+                        i18n.t("Hide Advanced", "Ẩn nâng cao")
+                    } else {
+                        i18n.t("Show Advanced", "Hiện nâng cao")
+                    })
+                    .size(12)
+                )
+                .padding([6, 12])
+                .style(secondary_button(p))
+                .on_press(Message::ToggleAdvancedSettings),
             ]
-            .spacing(12)
             .align_y(Alignment::Center),
-            text(i18n.t("Default JVM Arguments", "JVM Arguments mặc định"))
-                .size(12)
-                .color(p.text_muted),
-            text_input("JVM flags...", &app.config.default_jvm_args)
-                .on_input(Message::DefaultJvmArgsChanged)
-                .style(input_style(p))
-                .padding([9, 11])
-                .width(Length::Fill),
+            if app.show_advanced_settings {
+                Element::from(
+                    container(
+                        column![
+                            toggler(app.config.enable_aot_cache)
+                                .label(i18n.t(
+                                    "Enable Java 25 AOT Cache (Vanilla only; auto-skipped on Fabric/Quilt to prevent boot stalls)",
+                                    "Bật Java 25 AOT Cache (chỉ cho Vanilla; tự bỏ qua trên Fabric/Quilt để tránh treo khởi động)"
+                                ))
+                                .on_toggle(Message::EnableAotCacheToggled),
+                            row![
+                                text(format!(
+                                    "{}: {}",
+                                    i18n.t("Parallel Downloads", "Luồng tải song song"),
+                                    app.config.download_concurrency
+                                ))
+                                .size(13)
+                                .color(p.text_secondary)
+                                .width(Length::Fixed(190.0)),
+                                slider(2..=48, app.config.download_concurrency as u32, |v| {
+                                    Message::DownloadConcurrencyChanged(v as usize)
+                                })
+                                .width(Length::Fill),
+                            ]
+                            .spacing(12)
+                            .align_y(Alignment::Center),
+                            text(i18n.t("Default JVM Arguments", "JVM Arguments mặc định"))
+                                .size(12)
+                                .color(p.text_muted),
+                            text_input("JVM flags...", &app.config.default_jvm_args)
+                                .on_input(Message::DefaultJvmArgsChanged)
+                                .style(input_style(p))
+                                .padding([9, 11])
+                                .width(Length::Fill),
+                        ]
+                        .spacing(10),
+                    )
+                    .padding(12)
+                    .width(Length::Fill)
+                    .style(subtle_box(p)),
+                )
+            } else {
+                Element::from(container("").height(0))
+            },
         ]
         .spacing(11),
     )

@@ -7,8 +7,10 @@
 //! - Bit-packed palette compression bandwidth
 
 use crate::biome::voronoi_biome_corner;
+use crate::compression::{zlib_compress, zlib_decompress};
 use crate::frustum::Frustum;
 use crate::greedy_mesh::{SECTION_VOLUME, greedy_mesh_section, voxel_index};
+use crate::lighting::{DATA_LAYER_BYTES, datalayer_fill, datalayer_is_empty};
 use crate::noise::{CompiledBlendedNoise, CompiledPerlinNoise};
 use crate::occlusion::{is_ray_occluded, pack_opaque_bitset};
 use crate::palette::{
@@ -32,12 +34,14 @@ pub struct NativeBenchmarkReport {
     pub blended_noise_ksamples_per_sec: f64,
     pub voronoi_biome_msamples_per_sec: f64,
     pub section_scan_ksections_per_sec: f64,
+    pub datalayer_mlayers_per_sec: f64,
+    pub zlib_mb_per_sec: f64,
 }
 
 impl NativeBenchmarkReport {
     pub fn summary_line(&self) -> String {
         format!(
-            "Greedy Mesh: {}→{} quads (-{:.1}%, {:.1} µs) • Frustum+Fog: {:.1}M/s • 3D DDA: {:.1}M rays/s • BitStorage: {:.0}k/s • SectionScan: {:.0}k/s • Perlin: {:.1}M/s • Blended40: {:.0}k/s • Voronoi: {:.1}M/s",
+            "Greedy Mesh: {}→{} quads (-{:.1}%, {:.1} µs) • Frustum+Fog: {:.1}M/s • 3D DDA: {:.1}M rays/s • BitStorage: {:.0}k/s • SectionScan: {:.0}k/s • LightLayer: {:.1}M/s • Zlib: {:.0} MB/s • Perlin: {:.1}M/s • Blended40: {:.0}k/s • Voronoi: {:.1}M/s",
             self.naive_quads,
             self.greedy_quads,
             self.quad_reduction_pct,
@@ -46,6 +50,8 @@ impl NativeBenchmarkReport {
             self.dda_mrays_per_sec,
             self.bitstorage_unpack_ksections_per_sec,
             self.section_scan_ksections_per_sec,
+            self.datalayer_mlayers_per_sec,
+            self.zlib_mb_per_sec,
             self.perlin_msamples_per_sec,
             self.blended_noise_ksamples_per_sec,
             self.voronoi_biome_msamples_per_sec
@@ -280,6 +286,40 @@ pub fn run_self_benchmark() -> NativeBenchmarkReport {
     let scan_elapsed = t8.elapsed().as_secs_f64().max(1e-9);
     let section_scan_ksections_per_sec = (scan_iters as f64 / scan_elapsed) / 1000.0;
 
+    // 10. ABI v7 SIMD 4-bit Chunk Lighting DataLayer benchmark
+    let mut light_buf = [0u8; DATA_LAYER_BYTES];
+    let light_iters = 50_000usize;
+    let t9 = Instant::now();
+    let mut l_acc = 0usize;
+    for i in 0..light_iters {
+        datalayer_fill(&mut light_buf, (i & 15) as u8);
+        l_acc += usize::from(datalayer_is_empty(black_box(&light_buf)));
+    }
+    black_box(l_acc);
+    let light_elapsed = t9.elapsed().as_secs_f64().max(1e-9);
+    let datalayer_mlayers_per_sec = (light_iters as f64 / light_elapsed) / 1_000_000.0;
+
+    // 11. ABI v7 Pure-Rust Zlib Chunk Packet Codec benchmark (8 KiB terrain payload)
+    let mut raw_chunk = vec![0u8; 8192];
+    for (i, b) in raw_chunk.iter_mut().enumerate() {
+        *b = ((i / 12) & 63) as u8;
+    }
+    let mut z_comp = vec![0u8; 8192];
+    let mut z_out = vec![0u8; 8192];
+    let z_iters = 150usize;
+    let t10 = Instant::now();
+    let mut z_bytes = 0usize;
+    for _ in 0..z_iters {
+        if let Some(cn) = zlib_compress(black_box(&raw_chunk), &mut z_comp, 3)
+            && let Some(dn) = zlib_decompress(&z_comp[..cn], &mut z_out)
+        {
+            z_bytes += dn;
+        }
+    }
+    black_box(z_bytes);
+    let z_elapsed = t10.elapsed().as_secs_f64().max(1e-9);
+    let zlib_mb_per_sec = (z_bytes as f64 / (1024.0 * 1024.0)) / z_elapsed;
+
     NativeBenchmarkReport {
         naive_quads,
         greedy_quads,
@@ -293,6 +333,8 @@ pub fn run_self_benchmark() -> NativeBenchmarkReport {
         blended_noise_ksamples_per_sec,
         voronoi_biome_msamples_per_sec,
         section_scan_ksections_per_sec,
+        datalayer_mlayers_per_sec,
+        zlib_mb_per_sec,
     }
 }
 
@@ -312,5 +354,7 @@ mod tests {
         assert!(rep.blended_noise_ksamples_per_sec > 0.0);
         assert!(rep.voronoi_biome_msamples_per_sec > 0.0);
         assert!(rep.section_scan_ksections_per_sec > 0.0);
+        assert!(rep.datalayer_mlayers_per_sec > 0.0);
+        assert!(rep.zlib_mb_per_sec > 0.0);
     }
 }

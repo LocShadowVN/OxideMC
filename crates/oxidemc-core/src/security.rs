@@ -81,10 +81,13 @@ pub fn is_valid_image_magic(bytes: &[u8]) -> bool {
         || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00])
 }
 
-/// Returns `true` when an I/O error looks like a transient Windows AV / sharing lock (`ERROR_ACCESS_DENIED` = 5 or `ERROR_SHARING_VIOLATION` = 32).
+/// Returns `true` when an I/O error looks like a transient Windows AV / sharing / overwrite lock
+/// (`ERROR_ACCESS_DENIED` = 5, `ERROR_SHARING_VIOLATION` = 32, or `ERROR_ALREADY_EXISTS` = 183).
 fn is_transient_rename_err(err: &std::io::Error) -> bool {
-    err.kind() == std::io::ErrorKind::PermissionDenied
-        || matches!(err.raw_os_error(), Some(5) | Some(32))
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::AlreadyExists
+    ) || matches!(err.raw_os_error(), Some(5) | Some(32) | Some(183))
 }
 
 /// Cross-platform atomic file rename with short exponential backoff for transient Windows Defender / AV file locks.

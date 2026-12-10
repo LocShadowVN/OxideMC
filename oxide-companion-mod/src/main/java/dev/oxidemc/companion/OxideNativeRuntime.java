@@ -6,7 +6,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 /**
- * Reusable off-heap FFM runtime wrapper over {@link OxideNativeBridge} (ABI v6, Java 22+, zero GC churn per frame).
+ * Reusable off-heap FFM runtime wrapper over {@link OxideNativeBridge} (ABI v7, Java 22+, zero GC churn per frame).
  */
 public final class OxideNativeRuntime {
     private final OxideNativeBridge bridge;
@@ -77,7 +77,7 @@ public final class OxideNativeRuntime {
     }
 
     /**
-     * Fast (<2 ms) startup self-test verifying every ABI v6 Rust kernel through Java 22+ FFM.
+     * Fast (<2 ms) startup self-test verifying every ABI v7 Rust kernel through Java 22+ FFM.
      */
     public synchronized String runStartupSelfTest() throws Throwable {
         long t0 = System.nanoTime();
@@ -224,6 +224,46 @@ public final class OxideNativeRuntime {
             }
         }
 
+        // 4d. ABI v7 DataLayer SIMD Lighting + Simplex 3D + Trilinear Cell + Rust Zlib self-test
+        {
+            byte[] light = new byte[2048];
+            if (!bridge.dataLayerIsEmpty(light)) {
+                throw new IllegalStateException("ABI v7 dataLayerIsEmpty expected true");
+            }
+            if (!bridge.dataLayerFill(light, 15) || bridge.dataLayerIsEmpty(light)) {
+                throw new IllegalStateException("ABI v7 dataLayerFill self-test failed");
+            }
+            byte[] zComp = new byte[4096];
+            byte[] zOut = new byte[2048];
+            long cLen = bridge.zlibCompress(light, light.length, zComp, 3);
+            long dLen = cLen > 0 ? bridge.zlibDecompress(zComp, (int) cLen, zOut) : -1L;
+            if (dLen != 2048L || zOut[0] != light[0]) {
+                throw new IllegalStateException("ABI v7 Rust Zlib self-test failed");
+            }
+            try (Arena local = Arena.ofConfined()) {
+                byte[] perm = new byte[256];
+                for (int i = 0; i < 256; i++) {
+                    perm[i] = (byte) ((i * 29 + 7) & 255);
+                }
+                long sh = bridge.simplexCreate(local.allocateFrom(ValueLayout.JAVA_BYTE, perm));
+                if (sh == 0L) {
+                    throw new IllegalStateException("ABI v7 Simplex handle creation failed");
+                }
+                try {
+                    double s3 = bridge.simplexSample3d(sh, 1.5, 64.0, -2.5);
+                    if (!Double.isFinite(s3)) {
+                        throw new IllegalStateException("ABI v7 Simplex 3D non-finite");
+                    }
+                } finally {
+                    bridge.simplexFree(sh);
+                }
+            }
+            double[] cell = new double[128];
+            if (bridge.trilinearCellFill(4, 8, 0, 1, 0, 1, 0, 1, 0, 1, cell) != 128L) {
+                throw new IllegalStateException("ABI v7 trilinearCellFill self-test failed");
+            }
+        }
+
         // 5. Spherical fog + frustum culling
         float[] identity = {
             1, 0, 0, 0,
@@ -247,7 +287,7 @@ public final class OxideNativeRuntime {
 
         double ms = (System.nanoTime() - t0) / 1_000_000.0;
         return String.format(
-            "ABI v%d verified in %.2f ms (morton=%d, greedy=1536->%d, zeroCopyBitStorage=OK, DirectSectionScan=OK, LockFreeDDA=OK, Blended40=OK, Simplex=OK, Voronoi=OK)",
+            "ABI v%d verified in %.2f ms (morton=%d, greedy=1536->%d, BitStorage+SectionCount+Heightmap=OK, DataLayer+Zlib=OK, Blended40+Simplex3D+Voronoi=OK)",
             abi, ms, morton, quadCount
         );
     }

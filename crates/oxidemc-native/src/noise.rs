@@ -29,10 +29,12 @@ const ROUND_OFF: f64 = 33_554_432.0;
 /// Exact coordinate scaling factor used by Minecraft's `NormalNoise.getValue(x, y, z)`.
 pub const NORMAL_NOISE_INPUT_FACTOR: f64 = 1.018_126_888_217_522_7;
 
-/// Exact IEEE-754 `Math.sqrt(3.0)` and 2D Simplex skew constants matching Mojang `SimplexNoise`.
+/// Exact IEEE-754 `Math.sqrt(3.0)` and 2D/3D Simplex skew constants matching Mojang `SimplexNoise`.
 const SQRT_3: f64 = 1.732_050_807_568_877_2;
 const F2: f64 = 0.5 * (SQRT_3 - 1.0);
 const G2: f64 = (3.0 - SQRT_3) / 6.0;
+const F3: f64 = 1.0 / 3.0;
+const G3: f64 = 1.0 / 6.0;
 
 #[inline(always)]
 fn clamped_lerp(start: f64, end: f64, delta: f64) -> f64 {
@@ -351,6 +353,143 @@ pub fn simplex_noise_2d(perm: &[u8; 256], x: f64, y: f64) -> f64 {
     };
 
     70.0 * (corner(gi0, x0, y0) + corner(gi1, x1, y1) + corner(gi2, x2, y2))
+}
+
+/// Exact 3D `SimplexNoise.getValue(double x, double y, double z)` matching Mojang's `SimplexNoise`.
+#[inline]
+pub fn simplex_noise_3d(perm: &[u8; 256], x: f64, y: f64, z: f64) -> f64 {
+    let s = (x + y + z) * F3;
+    let i = (x + s).floor() as i32;
+    let j = (y + s).floor() as i32;
+    let k = (z + s).floor() as i32;
+    let t = (i + j + k) as f64 * G3;
+    let x0 = x - (i as f64 - t);
+    let y0 = y - (j as f64 - t);
+    let z0 = z - (k as f64 - t);
+
+    let (i1, j1, k1, i2, j2, k2) = if x0 >= y0 {
+        if y0 >= z0 {
+            (1, 0, 0, 1, 1, 0)
+        } else if x0 >= z0 {
+            (1, 0, 0, 1, 0, 1)
+        } else {
+            (0, 0, 1, 1, 0, 1)
+        }
+    } else if y0 < z0 {
+        (0, 0, 1, 0, 1, 1)
+    } else if x0 < z0 {
+        (0, 1, 0, 0, 1, 1)
+    } else {
+        (0, 1, 0, 1, 1, 0)
+    };
+
+    let x1 = x0 - i1 as f64 + G3;
+    let y1 = y0 - j1 as f64 + G3;
+    let z1 = z0 - k1 as f64 + G3;
+    let x2 = x0 - i2 as f64 + 2.0 * G3;
+    let y2 = y0 - j2 as f64 + 2.0 * G3;
+    let z2 = z0 - k2 as f64 + 2.0 * G3;
+    let x3 = x0 - 1.0 + 3.0 * G3;
+    let y3 = y0 - 1.0 + 3.0 * G3;
+    let z3 = z0 - 1.0 + 3.0 * G3;
+
+    let ii = i & 255;
+    let jj = j & 255;
+    let kk = k & 255;
+    let p = |idx: i32| perm[(idx & 255) as usize] as i32;
+
+    let gi0 = (p(ii + p(jj + p(kk))) % 12) as usize;
+    let gi1 = (p(ii + i1 + p(jj + j1 + p(kk + k1))) % 12) as usize;
+    let gi2 = (p(ii + i2 + p(jj + j2 + p(kk + k2))) % 12) as usize;
+    let gi3 = (p(ii + 1 + p(jj + 1 + p(kk + 1))) % 12) as usize;
+
+    let corner = |gi: usize, cx: f64, cy: f64, cz: f64| -> f64 {
+        let mut d = 0.6 - cx * cx - cy * cy - cz * cz;
+        if d < 0.0 {
+            0.0
+        } else {
+            d *= d;
+            let g = GRADIENT[gi];
+            d * d * (g[0] * cx + g[1] * cy + g[2] * cz)
+        }
+    };
+
+    32.0 * (corner(gi0, x0, y0, z0)
+        + corner(gi1, x1, y1, z1)
+        + corner(gi2, x2, y2, z2)
+        + corner(gi3, x3, y3, z3))
+}
+
+/// Compiled single-octave `SimplexNoise` handle for 2D & 3D End/terrain evaluation.
+pub struct CompiledSimplexNoise {
+    pub perm: [u8; 256],
+}
+
+impl CompiledSimplexNoise {
+    pub fn from_perm(perm: &[u8]) -> Option<Self> {
+        if perm.len() < 256 {
+            return None;
+        }
+        let mut arr = [0u8; 256];
+        arr.copy_from_slice(&perm[..256]);
+        Some(Self { perm: arr })
+    }
+
+    #[inline]
+    pub fn sample_2d(&self, x: f64, y: f64) -> f64 {
+        simplex_noise_2d(&self.perm, x, y)
+    }
+
+    #[inline]
+    pub fn sample_3d(&self, x: f64, y: f64, z: f64) -> f64 {
+        simplex_noise_3d(&self.perm, x, y, z)
+    }
+}
+
+/// Batch 3D trilinear interpolation across a `NoiseChunk` cell (`cell_w × cell_h × cell_w`, Y-major then X then Z).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn trilinear_cell_fill(
+    cell_w: usize,
+    cell_h: usize,
+    v000: f64,
+    v100: f64,
+    v010: f64,
+    v110: f64,
+    v001: f64,
+    v101: f64,
+    v011: f64,
+    v111: f64,
+    out: &mut [f64],
+) -> usize {
+    if cell_w == 0 || cell_h == 0 || cell_w > 32 || cell_h > 32 {
+        return 0;
+    }
+    let total = cell_w * cell_h * cell_w;
+    if out.len() < total {
+        return 0;
+    }
+    let inv_w = 1.0 / (cell_w as f64);
+    let inv_h = 1.0 / (cell_h as f64);
+    let mut idx = 0usize;
+    for y in 0..cell_h {
+        let dy = (y as f64) * inv_h;
+        let y00 = lerp(dy, v000, v010);
+        let y10 = lerp(dy, v100, v110);
+        let y01 = lerp(dy, v001, v011);
+        let y11 = lerp(dy, v101, v111);
+        for x in 0..cell_w {
+            let dx = (x as f64) * inv_w;
+            let xy0 = lerp(dx, y00, y10);
+            let xy1 = lerp(dx, y01, y11);
+            for z in 0..cell_w {
+                let dz = (z as f64) * inv_w;
+                out[idx] = lerp(dz, xy0, xy1);
+                idx += 1;
+            }
+        }
+    }
+    total
 }
 
 #[derive(Clone)]

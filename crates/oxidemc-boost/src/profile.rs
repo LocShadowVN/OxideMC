@@ -162,7 +162,9 @@ pub fn sync_companion_mod(
         !same_len || std::fs::read(&target).ok().as_deref() != Some(src_bytes.as_slice());
     if needs_copy {
         let tmp = mods_dir.join(format!(".{COMPANION_MOD_FILENAME}.tmp"));
-        if std::fs::write(&tmp, &src_bytes).is_err() || std::fs::rename(&tmp, &target).is_err() {
+        if std::fs::write(&tmp, &src_bytes).is_err()
+            || oxidemc_core::security::rename_with_retry(&tmp, &target).is_err()
+        {
             let _ = std::fs::remove_file(&tmp);
             return None;
         }
@@ -318,8 +320,10 @@ pub fn build_runtime_plan_with_options(
         ));
     }
 
-    // 3. Universal safe throughput flags
+    // 3. Universal safe throughput & fast-boot flags
     jvm.push("-XX:+PerfDisableSharedMem".to_string());
+    // Prefer IPv4 in Java networking to avoid 21-second Windows dual-stack IPv6 SYN timeouts on Mojang/mod checks
+    jvm.push("-Djava.net.preferIPv4Stack=true".to_string());
     if java_major >= 17 && preset == BoostPreset::Balanced {
         jvm.push("-XX:+UseStringDeduplication".to_string());
     }
@@ -494,8 +498,19 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
     }
 
     // Validate Java 25 AOT Cache fingerprint against exact final LaunchSpec (Java bin, classpath, flags).
-    // If anything changed (mods, MC version, RAM, GC), discard stale `.aot` and re-train cleanly.
-    if spec.java_major >= 25
+    // Automatically skip AOT Cache on dynamic Mixin loaders (Fabric/Quilt KnotClient) where runtime bytecode
+    // generation invalidates AOT training and stalls Windows launch by 2–4 minutes.
+    let is_dynamic_mixin_loader = spec.main_class.contains("fabricmc")
+        || spec.main_class.contains("quiltmc")
+        || spec.main_class.contains("KnotClient");
+    if is_dynamic_mixin_loader {
+        spec.jvm_args.retain(|a| {
+            !a.starts_with("-XX:AOTCache=")
+                && !a.starts_with("-XX:AOTCacheOutput=")
+                && !a.starts_with("-XX:AOTMode=")
+                && !a.starts_with("-Xlog:aot=")
+        });
+    } else if spec.java_major >= 25
         && plan.enable_aot_cache
         && let Some(cache_file) = &plan.aot_cache_path
     {
@@ -656,9 +671,19 @@ mod tests {
             game_args: vec![],
             env_vars: HashMap::new(),
             wrapper_bin: None,
+            prepare_summary: String::new(),
         };
 
         apply_plan_to_launch_spec(&mut spec, &plan);
+        assert!(
+            !spec.jvm_args.iter().any(|a| a.starts_with("-XX:AOTCache")),
+            "Dynamic Fabric KnotClient must skip Java 25 AOTCache to prevent Windows boot stalls"
+        );
+        assert!(
+            spec.jvm_args
+                .iter()
+                .any(|a| a == "-Djava.net.preferIPv4Stack=true")
+        );
         let cp_idx = spec.jvm_args.iter().position(|a| a == "-cp").unwrap();
         assert_eq!(
             spec.jvm_args[cp_idx + 1],
@@ -714,6 +739,7 @@ mod tests {
             game_args: vec![],
             env_vars: HashMap::new(),
             wrapper_bin: None,
+            prepare_summary: String::new(),
         };
 
         let mut spec1 = make_spec("a.jar:b.jar");

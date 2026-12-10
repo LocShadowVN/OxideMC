@@ -47,17 +47,20 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         boolean apply = switch (shortName) {
             case "LazyDataFixerMixin" -> checkLazyDfu(targetClassName);
             case "RustBitStorageMixin" -> checkBitStorage(targetClassName);
+            case "RustChunkSectionCountsMixin" -> checkChunkSectionCounts(targetClassName);
+            case "RustDataLayerMixin" -> checkDataLayer(targetClassName);
             case "RustPerlinNoiseMixin" -> checkPerlinNoise(targetClassName, false);
             case "RustPerlinNoiseExMixin" -> checkPerlinNoise(targetClassName, true);
             case "RustNormalNoiseMixin" -> checkNormalNoise(targetClassName);
             case "RustBlendedNoiseMixin" -> checkBlendedNoise(targetClassName);
             case "RustPerlinSimplexNoiseMixin" -> checkPerlinSimplex(targetClassName);
+            case "RustSimplexNoiseMixin" -> checkSingleSimplex(targetClassName);
             case "RustBiomeVoronoiMixin" -> checkBiomeVoronoi(targetClassName);
             case "RustEntityOcclusionMixin" -> checkEntityOcclusion(targetClassName);
             case "RustBlockEntityOcclusionMixin" -> checkBlockEntityOcclusion(targetClassName, false);
             case "RustBlockEntityOcclusionV2Mixin" -> checkBlockEntityOcclusion(targetClassName, true);
             case "FastParticleCullMixin" -> checkParticleCull(targetClassName);
-            case "OxideDebugHudMixin" -> checkDebugHud(targetClassName);
+            case "OxideDebugFpsHudMixin", "OxideDebugHudMixin" -> checkDebugHud(targetClassName);
             default -> false;
         };
 
@@ -97,6 +100,47 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
             && hasField(cn, "data", "[J")
             && hasField(cn, "bits", "I")
             && hasField(cn, "size", "I");
+    }
+
+    private boolean checkChunkSectionCounts(String target) {
+        if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.chunksection", "true"))) {
+            return false;
+        }
+        if (!hasNativeLibConfigured()) {
+            return false;
+        }
+        ClassNode cn = loadNode(target);
+        return cn != null
+            && hasMethod(cn, "recalcBlockCounts", "()V")
+            && hasField(cn, "nonEmptyBlockCount", "S")
+            && hasField(cn, "tickingBlockCount", "S")
+            && hasField(cn, "tickingFluidCount", "S")
+            && hasFieldName(cn, "states");
+    }
+
+    private boolean checkDataLayer(String target) {
+        if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.lighting", "true"))) {
+            return false;
+        }
+        if (!hasNativeLibConfigured()) {
+            return false;
+        }
+        ClassNode cn = loadNode(target);
+        return cn != null && hasMethod(cn, "packFilled", "(I)[B");
+    }
+
+    private boolean checkSingleSimplex(String target) {
+        if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
+            return false;
+        }
+        if (!hasNativeLibConfigured()) {
+            return false;
+        }
+        ClassNode cn = loadNode(target);
+        return cn != null
+            && hasMethod(cn, "getValue", "(DD)D")
+            && hasMethod(cn, "getValue", "(DDD)D")
+            && hasField(cn, "p", "[I");
     }
 
     private boolean checkPerlinNoise(String target, boolean sixArgOverload) {

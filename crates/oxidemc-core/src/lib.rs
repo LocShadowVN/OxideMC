@@ -73,8 +73,9 @@ pub fn build_http_client() -> CoreResult<Client> {
         .https_only(true)
         .tcp_nodelay(true)
         .redirect(redirect_policy)
-        .connect_timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
+        .pool_idle_timeout(Duration::from_secs(60))
         .pool_max_idle_per_host(32)
         .build()?;
     Ok(client)

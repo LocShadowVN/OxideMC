@@ -1,4 +1,5 @@
 use crate::app::{InstanceSubTab, Message, OxideApp};
+use crate::icons::{self, MonoIcon};
 use crate::theme::{
     Palette, card_style, danger_button, ghost_button, ghost_danger_button, input_style,
     instance_item_button, primary_button, secondary_button, segmented_bar, segmented_tab_button,
@@ -6,30 +7,33 @@ use crate::theme::{
 };
 use crate::views::{divider, format_bytes, neutral_tag, pill};
 use iced::widget::{
-    button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
+    button, column, container, pick_list, progress_bar, row, scrollable, slider, text, text_input,
+    toggler,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length};
+use oxidemc_boost::BoostPreset;
 use oxidemc_core::instance::ModLoader;
 use oxidemc_core::java::required_java_major;
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let i18n = app.i18n();
-    let create_toggle_btn = {
-        let base = button(
-            text(if app.show_create_form {
-                i18n.t("Close", "Đóng")
-            } else {
-                i18n.t("+ New Instance", "+ Tạo Instance")
-            })
-            .size(13),
+    let create_toggle_btn = if app.show_create_form {
+        button(text(i18n.t("Close", "Đóng")).size(13))
+            .padding([9, 16])
+            .style(secondary_button(p))
+            .on_press(Message::ToggleCreateForm)
+    } else {
+        button(
+            row![
+                icons::render(MonoIcon::Plus, 14.0, p.on_accent),
+                text(i18n.t("New Instance", "Tạo Instance")).size(13),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         )
         .padding([9, 16])
-        .on_press(Message::ToggleCreateForm);
-        if app.show_create_form {
-            base.style(secondary_button(p))
-        } else {
-            base.style(primary_button(p))
-        }
+        .style(primary_button(p))
+        .on_press(Message::ToggleCreateForm)
     };
 
     let header = row![
@@ -414,19 +418,33 @@ fn instance_detail_panel<'a>(
     };
 
     let play_btn = if is_this_running {
-        button(text(i18n.t("Stop Game", "Dừng game")).size(14))
-            .padding([10, 22])
-            .style(danger_button(p))
-            .on_press(Message::StopRunningGame)
+        button(
+            row![
+                icons::render(MonoIcon::Stop, 14.0, p.on_accent),
+                text(i18n.t("Stop Game", "Dừng game")).size(14),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
+        )
+        .padding([10, 20])
+        .style(danger_button(p))
+        .on_press(Message::StopRunningGame)
     } else if app.busy_launch {
         button(text(i18n.t("Preparing...", "Đang chuẩn bị...")).size(14))
             .padding([10, 22])
             .style(secondary_button(p))
     } else {
-        button(text(i18n.t("Launch", "Khởi chạy")).size(14))
-            .padding([10, 26])
-            .style(primary_button(p))
-            .on_press(Message::LaunchInstance(inst.id.clone()))
+        button(
+            row![
+                icons::render(MonoIcon::Play, 14.0, p.on_accent),
+                text(i18n.t("Play", "Chơi ngay")).size(14),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
+        )
+        .padding([10, 24])
+        .style(primary_button(p))
+        .on_press(Message::LaunchInstance(inst.id.clone()))
     };
 
     let hero = column![
@@ -437,20 +455,32 @@ fn instance_detail_panel<'a>(
                 .wrapping(text::Wrapping::WordOrGlyph)
                 .width(Length::Fill),
             button(
-                text(if app.show_edit_instance {
-                    i18n.t("Hide Edit", "Ẩn sửa")
-                } else {
-                    i18n.t("Edit", "Sửa")
-                })
-                .size(12)
+                row![
+                    icons::render(MonoIcon::Edit, 13.0, p.text_secondary),
+                    text(if app.show_edit_instance {
+                        i18n.t("Hide Edit", "Ẩn sửa")
+                    } else {
+                        i18n.t("Edit", "Sửa")
+                    })
+                    .size(12),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
             )
             .padding([7, 11])
             .style(ghost_button(p))
             .on_press(Message::ToggleEditInstance),
-            button(text(i18n.t("Folder", "Thư mục")).size(12))
-                .padding([7, 11])
-                .style(ghost_button(p))
-                .on_press(Message::OpenInstanceFolder(inst.id.clone())),
+            button(
+                row![
+                    icons::render(MonoIcon::Folder, 13.0, p.text_secondary),
+                    text(i18n.t("Folder", "Thư mục")).size(12),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([7, 11])
+            .style(ghost_button(p))
+            .on_press(Message::OpenInstanceFolder(inst.id.clone())),
             play_btn,
         ]
         .align_y(Alignment::Center)
@@ -487,41 +517,63 @@ fn instance_detail_panel<'a>(
     ]
     .spacing(8);
 
-    // Responsive wrapping action toolbar (never overflows narrow frames)
+    // Responsive wrapping action toolbar grouped clearly with monochrome hairline icons
     let primary_actions = row![
-        button(text(i18n.t("Add Mods", "Thêm Mod")).size(12))
-            .padding([7, 11])
-            .style(secondary_button(p))
-            .on_press(Message::JumpToModrinthForInstance),
         button(
-            text(if app.boosting_fps {
-                i18n.t("Optimizing...", "Đang tối ưu...")
-            } else {
-                i18n.t("Optimize FPS", "Tối ưu FPS")
-            })
-            .size(12)
+            row![
+                icons::render(MonoIcon::Plus, 13.0, p.text_secondary),
+                text(i18n.t("Add Mods", "Thêm Mod")).size(12),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([7, 11])
+        .style(secondary_button(p))
+        .on_press(Message::JumpToModrinthForInstance),
+        button(
+            row![
+                icons::render(MonoIcon::Boost, 13.0, p.accent),
+                text(if app.boosting_fps {
+                    i18n.t("Optimizing...", "Đang tối ưu...")
+                } else {
+                    i18n.t("Optimize FPS", "Tối ưu FPS")
+                })
+                .size(12),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
         )
         .padding([7, 11])
         .style(secondary_button(p))
         .on_press(Message::ApplyOxideBoostStack(inst.id.clone())),
         button(
-            text(if app.updating_mods {
-                i18n.t("Updating...", "Đang cập nhật...")
-            } else {
-                i18n.t("Update Mods", "Cập nhật Mod")
-            })
-            .size(12)
+            row![
+                icons::render(MonoIcon::Refresh, 13.0, p.text_secondary),
+                text(if app.updating_mods {
+                    i18n.t("Updating...", "Đang cập nhật...")
+                } else {
+                    i18n.t("Update Mods", "Cập nhật Mod")
+                })
+                .size(12),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
         )
         .padding([7, 11])
         .style(secondary_button(p))
         .on_press(Message::UpdateInstanceMods(inst.id.clone())),
         button(
-            text(if app.busy_repair {
-                i18n.t("Verifying...", "Đang kiểm tra...")
-            } else {
-                i18n.t("Verify / Repair", "Kiểm tra / Sửa")
-            })
-            .size(12)
+            row![
+                icons::render(MonoIcon::Shield, 13.0, p.text_secondary),
+                text(if app.busy_repair {
+                    i18n.t("Verifying...", "Đang kiểm tra...")
+                } else {
+                    i18n.t("Verify / Repair", "Kiểm tra / Sửa")
+                })
+                .size(12),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
         )
         .padding([7, 11])
         .style(secondary_button(p))
@@ -543,6 +595,109 @@ fn instance_detail_panel<'a>(
     .align_y(Alignment::Center)
     .wrap()
     .vertical_spacing(6);
+
+    // Inline live launch progress bar front-and-center when preparing game launch
+    let launch_progress_card: Option<Element<'a, Message>> = if app.busy_launch {
+        app.active_progress.as_ref().map(|prog| {
+            let frac = prog.fraction().clamp(0.0, 1.0);
+            let pct = (frac * 100.0).round() as u32;
+            let bytes_info = if prog.downloaded_bytes > 0 {
+                format!(" · {}", format_bytes(prog.downloaded_bytes))
+            } else {
+                String::new()
+            };
+            container(
+                column![
+                    row![
+                        text(&prog.current_label)
+                            .size(12)
+                            .color(p.text)
+                            .wrapping(text::Wrapping::WordOrGlyph)
+                            .width(Length::Fill),
+                        text(format!("{pct}%{bytes_info}")).size(12).color(p.accent),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    progress_bar(0.0..=1.0, frac).girth(6.0),
+                ]
+                .spacing(6),
+            )
+            .padding([10, 14])
+            .width(Length::Fill)
+            .clip(true)
+            .style(subtle_box(p))
+            .into()
+        })
+    } else {
+        None
+    };
+
+    // Smart low-end hardware advisor (auto-detects iGPU / <=4 threads / <8 GB RAM and offers 1-click 720p + Potato Boost)
+    let needs_low_end_tip = app.hardware.is_low_end_hardware()
+        && !app.dismissed_hardware_tip
+        && (app.active_boost_preset() != BoostPreset::PotatoPc
+            || inst.window_width != Some(1280)
+            || inst.window_height != Some(720));
+    let hardware_advisor: Option<Element<'a, Message>> = if needs_low_end_tip {
+        let hw_summary = format!(
+            "{} {} · {} · {:.1} GB RAM",
+            app.hardware.cpu_threads,
+            i18n.t("threads", "luồng CPU"),
+            app.hardware.gpu_vendor,
+            app.hardware.total_ram_mb as f64 / 1024.0
+        );
+        Some(
+            container(
+                row![
+                    icons::render(MonoIcon::Info, 16.0, p.text_secondary),
+                    column![
+                        text(format!(
+                            "{} ({hw_summary})",
+                            i18n.t("Low-End Hardware Detected", "Phát hiện cấu hình máy yếu / iGPU")
+                        ))
+                        .size(12)
+                        .color(p.text)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                        text(i18n.t(
+                            "Switching to 1280×720 + Potato PC (Fast Leaves, No Smooth Lighting, Sim Distance 5) cuts GPU pixel load by 2.25× for much smoother FPS.",
+                            "Chuyển sang cửa sổ 1280×720 + chế độ Potato PC (tắt Smooth Lighting, lá Fast, Sim Distance 5) giảm 2.25× tải GPU để tăng FPS rõ rệt."
+                        ))
+                        .size(11)
+                        .color(p.text_muted)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                    button(
+                        text(if app.boosting_fps {
+                            i18n.t("Applying...", "Đang áp dụng...")
+                        } else {
+                            i18n.t("Apply 720p Boost", "Bật tối ưu 720p")
+                        })
+                        .size(12)
+                    )
+                    .padding([7, 12])
+                    .style(primary_button(p))
+                    .on_press(Message::ApplyLowEndPreset(inst.id.clone())),
+                    button(text(i18n.t("Dismiss", "Ẩn")).size(12))
+                        .padding([7, 10])
+                        .style(ghost_button(p))
+                        .on_press(Message::DismissHardwareTip),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .wrap()
+                .vertical_spacing(6),
+            )
+            .padding([10, 14])
+            .width(Length::Fill)
+            .clip(true)
+            .style(subtle_box(p))
+            .into(),
+        )
+    } else {
+        None
+    };
 
     let confirm_del = app.confirm_delete_instance.as_deref() == Some(inst.id.as_str());
     let delete_strip: Element<'a, Message> = if confirm_del {
@@ -621,18 +776,34 @@ fn instance_detail_panel<'a>(
                             .on_input(Message::EditInstWidthChanged)
                             .style(input_style(p))
                             .padding([6, 8])
-                            .width(Length::Fixed(86.0)),
+                            .width(Length::Fixed(80.0)),
                         text("×").size(12).color(p.text_muted),
                         text_input("720", &app.edit_inst_height)
                             .on_input(Message::EditInstHeightChanged)
                             .style(input_style(p))
                             .padding([6, 8])
-                            .width(Length::Fixed(86.0)),
+                            .width(Length::Fixed(80.0)),
+                        button(text("720p").size(11))
+                            .padding([5, 9])
+                            .style(secondary_button(p))
+                            .on_press(Message::ApplyResolutionPreset(Some(1280), Some(720))),
+                        button(text("900p").size(11))
+                            .padding([5, 9])
+                            .style(secondary_button(p))
+                            .on_press(Message::ApplyResolutionPreset(Some(1600), Some(900))),
+                        button(text("1080p").size(11))
+                            .padding([5, 9])
+                            .style(secondary_button(p))
+                            .on_press(Message::ApplyResolutionPreset(Some(1920), Some(1080))),
+                        button(text(i18n.t("Auto", "Mặc định")).size(11))
+                            .padding([5, 9])
+                            .style(ghost_button(p))
+                            .on_press(Message::ApplyResolutionPreset(None, None)),
                         toggler(app.edit_inst_fullscreen)
                             .label(i18n.t("Fullscreen", "Toàn màn hình"))
                             .on_toggle(Message::EditInstFullscreenToggled),
                     ]
-                    .spacing(8)
+                    .spacing(7)
                     .align_y(Alignment::Center)
                     .wrap()
                     .vertical_spacing(6),
@@ -704,6 +875,37 @@ fn instance_detail_panel<'a>(
     if app.show_jvm_config {
         jvm_col = jvm_col
             .push(divider(p))
+            .push(
+                row![
+                    text(i18n.t("Quick RAM:", "Chọn nhanh RAM:"))
+                        .size(12)
+                        .color(p.text_muted),
+                    button(text("2 GB").size(11))
+                        .padding([4, 9])
+                        .style(secondary_button(p))
+                        .on_press(Message::ApplyRamPreset(1024, 2048)),
+                    button(text("3 GB").size(11))
+                        .padding([4, 9])
+                        .style(secondary_button(p))
+                        .on_press(Message::ApplyRamPreset(1024, 3072)),
+                    button(text("4 GB").size(11))
+                        .padding([4, 9])
+                        .style(secondary_button(p))
+                        .on_press(Message::ApplyRamPreset(1024, 4096)),
+                    button(text("6 GB").size(11))
+                        .padding([4, 9])
+                        .style(secondary_button(p))
+                        .on_press(Message::ApplyRamPreset(2048, 6144)),
+                    button(text("8 GB").size(11))
+                        .padding([4, 9])
+                        .style(secondary_button(p))
+                        .on_press(Message::ApplyRamPreset(2048, 8192)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .wrap()
+                .vertical_spacing(6),
+            )
             .push(
                 row![
                     text(format!(
@@ -994,6 +1196,12 @@ fn instance_detail_panel<'a>(
     let mut detail_col = column![hero, primary_actions]
         .spacing(12)
         .height(Length::Fill);
+    if let Some(lp) = launch_progress_card {
+        detail_col = detail_col.push(lp);
+    }
+    if let Some(adv) = hardware_advisor {
+        detail_col = detail_col.push(adv);
+    }
     if let Some(ep) = edit_panel {
         detail_col = detail_col.push(ep);
     } else if confirm_del {

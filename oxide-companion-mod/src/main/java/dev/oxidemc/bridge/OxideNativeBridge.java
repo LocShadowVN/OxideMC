@@ -5,14 +5,14 @@ import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 
 /**
- * Java 22+ Project Panama FFM bridge for `liboxidemc_native` (ABI v6).
+ * Java 22+ Project Panama FFM bridge for `liboxidemc_native` (ABI v7).
  *
  * Uses `Linker.Option.critical(true)` for zero-copy heap-array SIMD kernels (SimpleBitStorage unpack/pack,
- * direct bitstorage occlusion/block-count/heightmap scans, batch noise/voronoi fills, ImprovedNoise)
- * and `Linker.Option.critical(false)` for lock-free zero-allocation leaf math.
+ * direct bitstorage occlusion/block-count/heightmap scans, 4-bit DataLayer lighting, batch noise/voronoi/AABB,
+ * Zlib chunk codec, ImprovedNoise) and `Linker.Option.critical(false)` for lock-free zero-allocation leaf math.
  */
 public final class OxideNativeBridge {
-    public static final int EXPECTED_ABI_VERSION = 6;
+    public static final int EXPECTED_ABI_VERSION = 7;
     public static final int SECTION_VOLUME = 4096;
     public static final int QUAD_BYTE_SIZE = 8;
 
@@ -63,6 +63,20 @@ public final class OxideNativeBridge {
     private final MethodHandle blendedNoiseSampleBatch;
     private final MethodHandle perlinSimplexSampleBatch;
     private final MethodHandle biomeVoronoiCornersBatch;
+    // ABI v7 deep lighting, Simplex 2D/3D, trilinear NoiseChunk, Zlib & AABB broadphase kernels
+    private final MethodHandle dataLayerIsEmpty;
+    private final MethodHandle dataLayerFill;
+    private final MethodHandle dataLayerCopy;
+    private final MethodHandle dataLayerUnpack4096;
+    private final MethodHandle simplexCreate;
+    private final MethodHandle simplexSample2d;
+    private final MethodHandle simplexSample3d;
+    private final MethodHandle simplexFree;
+    private final MethodHandle trilinearCellFill;
+    private final MethodHandle zlibCompress;
+    private final MethodHandle zlibDecompress;
+    private final MethodHandle aabbIntersectBatch;
+    private final MethodHandle distanceSqFilterBatch;
 
     public OxideNativeBridge(Path libraryPath) {
         this.lookup = SymbolLookup.libraryLookup(libraryPath, Arena.global());
@@ -468,6 +482,113 @@ public final class OxideNativeBridge {
             ),
             CRITICAL_HEAP
         );
+
+        // ABI v7 deep lighting, Simplex 2D/3D, trilinear cell, Zlib & broadphase kernels
+        this.dataLayerIsEmpty = LINKER.downcallHandle(
+            lookup.find("oxidemc_datalayer_is_empty").orElseThrow(),
+            FunctionDescriptor.of(ValueLayout.JAVA_BYTE, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG),
+            CRITICAL_HEAP
+        );
+        this.dataLayerFill = LINKER.downcallHandle(
+            lookup.find("oxidemc_datalayer_fill").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_BYTE, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_BYTE
+            ),
+            CRITICAL_HEAP
+        );
+        this.dataLayerCopy = LINKER.downcallHandle(
+            lookup.find("oxidemc_datalayer_copy").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_BYTE, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG
+            ),
+            CRITICAL_HEAP
+        );
+        this.dataLayerUnpack4096 = LINKER.downcallHandle(
+            lookup.find("oxidemc_datalayer_unpack_4096").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_LONG
+            ),
+            CRITICAL_HEAP
+        );
+        this.simplexCreate = LINKER.downcallHandle(
+            lookup.find("oxidemc_simplex_create").orElseThrow(),
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)
+        );
+        this.simplexSample2d = LINKER.downcallHandle(
+            lookup.find("oxidemc_simplex_sample_2d").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_LONG, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE
+            ),
+            CRITICAL_NO_HEAP
+        );
+        this.simplexSample3d = LINKER.downcallHandle(
+            lookup.find("oxidemc_simplex_sample_3d").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_LONG, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE
+            ),
+            CRITICAL_NO_HEAP
+        );
+        this.simplexFree = LINKER.downcallHandle(
+            lookup.find("oxidemc_simplex_free").orElseThrow(),
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG)
+        );
+        this.trilinearCellFill = LINKER.downcallHandle(
+            lookup.find("oxidemc_trilinear_cell_fill").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_LONG
+            ),
+            CRITICAL_HEAP
+        );
+        this.zlibCompress = LINKER.downcallHandle(
+            lookup.find("oxidemc_zlib_compress").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_INT
+            ),
+            CRITICAL_HEAP
+        );
+        this.zlibDecompress = LINKER.downcallHandle(
+            lookup.find("oxidemc_zlib_decompress").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_LONG
+            ),
+            CRITICAL_HEAP
+        );
+        this.aabbIntersectBatch = LINKER.downcallHandle(
+            lookup.find("oxidemc_aabb_intersect_batch").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG
+            ),
+            CRITICAL_HEAP
+        );
+        this.distanceSqFilterBatch = LINKER.downcallHandle(
+            lookup.find("oxidemc_distance_sq_filter_batch").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE,
+                ValueLayout.JAVA_DOUBLE,
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                ValueLayout.JAVA_LONG, ValueLayout.ADDRESS
+            ),
+            CRITICAL_HEAP
+        );
     }
 
     public static SymbolLookup activeLookup() {
@@ -809,6 +930,94 @@ public final class OxideNativeBridge {
             seed,
             MemorySegment.ofArray(xs), MemorySegment.ofArray(ys), MemorySegment.ofArray(zs),
             (long) count, MemorySegment.ofArray(outCorners)
+        );
+    }
+
+    public boolean dataLayerIsEmpty(byte[] data) throws Throwable {
+        return ((byte) dataLayerIsEmpty.invokeExact(MemorySegment.ofArray(data), (long) data.length)) != 0;
+    }
+
+    public boolean dataLayerFill(byte[] data, int nibble) throws Throwable {
+        return ((byte) dataLayerFill.invokeExact(
+            MemorySegment.ofArray(data), (long) data.length, (byte) (nibble & 0x0F)
+        )) != 0;
+    }
+
+    public boolean dataLayerCopy(byte[] src, byte[] dst) throws Throwable {
+        return ((byte) dataLayerCopy.invokeExact(
+            MemorySegment.ofArray(src), MemorySegment.ofArray(dst), (long) Math.min(src.length, dst.length)
+        )) != 0;
+    }
+
+    public long dataLayerUnpack4096(byte[] src, byte[] dst) throws Throwable {
+        return (long) dataLayerUnpack4096.invokeExact(
+            MemorySegment.ofArray(src), (long) src.length, MemorySegment.ofArray(dst), (long) dst.length
+        );
+    }
+
+    public long simplexCreate(MemorySegment perm256) throws Throwable {
+        return (long) simplexCreate.invokeExact(perm256);
+    }
+
+    public double simplexSample2d(long handle, double x, double y) throws Throwable {
+        return (double) simplexSample2d.invokeExact(handle, x, y);
+    }
+
+    public double simplexSample3d(long handle, double x, double y, double z) throws Throwable {
+        return (double) simplexSample3d.invokeExact(handle, x, y, z);
+    }
+
+    public void simplexFree(long handle) throws Throwable {
+        simplexFree.invokeExact(handle);
+    }
+
+    public long trilinearCellFill(
+        int cellW, int cellH,
+        double v000, double v100, double v010, double v110,
+        double v001, double v101, double v011, double v111,
+        double[] out
+    ) throws Throwable {
+        return (long) trilinearCellFill.invokeExact(
+            (long) cellW, (long) cellH,
+            v000, v100, v010, v110, v001, v101, v011, v111,
+            MemorySegment.ofArray(out), (long) out.length
+        );
+    }
+
+    public long zlibCompress(byte[] src, int srcLen, byte[] dst, int level) throws Throwable {
+        return (long) zlibCompress.invokeExact(
+            MemorySegment.ofArray(src), (long) srcLen, MemorySegment.ofArray(dst), (long) dst.length, level
+        );
+    }
+
+    public long zlibDecompress(byte[] src, int srcLen, byte[] dst) throws Throwable {
+        return (long) zlibDecompress.invokeExact(
+            MemorySegment.ofArray(src), (long) srcLen, MemorySegment.ofArray(dst), (long) dst.length
+        );
+    }
+
+    public long aabbIntersectBatch(
+        double qMinX, double qMinY, double qMinZ, double qMaxX, double qMaxY, double qMaxZ,
+        double[] minXs, double[] minYs, double[] minZs,
+        double[] maxXs, double[] maxYs, double[] maxZs,
+        int count, int[] outIndices
+    ) throws Throwable {
+        return (long) aabbIntersectBatch.invokeExact(
+            qMinX, qMinY, qMinZ, qMaxX, qMaxY, qMaxZ,
+            MemorySegment.ofArray(minXs), MemorySegment.ofArray(minYs), MemorySegment.ofArray(minZs),
+            MemorySegment.ofArray(maxXs), MemorySegment.ofArray(maxYs), MemorySegment.ofArray(maxZs),
+            (long) count, MemorySegment.ofArray(outIndices), (long) outIndices.length
+        );
+    }
+
+    public long distanceSqFilterBatch(
+        double cx, double cy, double cz, double maxDistSq,
+        double[] xs, double[] ys, double[] zs, int count, byte[] outMask
+    ) throws Throwable {
+        return (long) distanceSqFilterBatch.invokeExact(
+            cx, cy, cz, maxDistSq,
+            MemorySegment.ofArray(xs), MemorySegment.ofArray(ys), MemorySegment.ofArray(zs),
+            (long) count, MemorySegment.ofArray(outMask)
         );
     }
 }

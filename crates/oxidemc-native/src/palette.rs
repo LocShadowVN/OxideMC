@@ -203,9 +203,11 @@ pub fn pack_bitstorage_u32(src: &[u32], bits: u32, out_words: &mut [u64]) -> usi
 /// - bit 0 (`1`): non-air block
 /// - bit 1 (`2`): randomly ticking block
 /// - bit 2 (`4`): randomly ticking fluid
+/// - bit 3 (`8`): non-empty fluid (matches vanilla `LevelChunkSection` incrementing `nonEmptyBlockCount` for fluids too)
 pub const FLAG_NON_EMPTY: u8 = 1;
 pub const FLAG_TICKING_BLOCK: u8 = 2;
 pub const FLAG_TICKING_FLUID: u8 = 4;
+pub const FLAG_NON_EMPTY_FLUID: u8 = 8;
 
 /// Count `(non_empty_blocks, ticking_blocks, ticking_fluids)` across all 4096 voxels of a
 /// `LevelChunkSection` directly from `SimpleBitStorage` + tiny per-palette flags table (~0.9 µs).
@@ -237,7 +239,8 @@ pub fn count_section_blocks_from_bitstorage(
             w >>= bits;
             if p_idx < pal_len {
                 let flags = palette_flags[p_idx];
-                non_empty += u16::from((flags & FLAG_NON_EMPTY) != 0);
+                non_empty += u16::from((flags & FLAG_NON_EMPTY) != 0)
+                    + u16::from((flags & FLAG_NON_EMPTY_FLUID) != 0);
                 ticking_blocks += u16::from((flags & FLAG_TICKING_BLOCK) != 0);
                 ticking_fluids += u16::from((flags & FLAG_TICKING_FLUID) != 0);
             }

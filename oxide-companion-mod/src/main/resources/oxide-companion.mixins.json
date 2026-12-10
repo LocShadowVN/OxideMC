@@ -7,11 +7,14 @@
   "mixins": [
     "LazyDataFixerMixin",
     "RustBitStorageMixin",
+    "RustChunkSectionCountsMixin",
+    "RustDataLayerMixin",
     "RustPerlinNoiseMixin",
     "RustPerlinNoiseExMixin",
     "RustNormalNoiseMixin",
     "RustBlendedNoiseMixin",
     "RustPerlinSimplexNoiseMixin",
+    "RustSimplexNoiseMixin",
     "RustBiomeVoronoiMixin"
   ],
   "client": [
@@ -19,6 +22,7 @@
     "RustBlockEntityOcclusionMixin",
     "RustBlockEntityOcclusionV2Mixin",
     "FastParticleCullMixin",
+    "OxideDebugFpsHudMixin",
     "OxideDebugHudMixin"
   ],
   "injectors": {

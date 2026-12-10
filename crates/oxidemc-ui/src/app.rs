@@ -224,6 +224,10 @@ pub enum Message {
     ModsUpdated(Result<(Instance, UpdateReport), String>),
     ToggleInstanceOxideBoost(bool),
     ApplyOxideBoostStack(String),
+    ApplyLowEndPreset(String),
+    DismissHardwareTip,
+    ApplyResolutionPreset(Option<u32>, Option<u32>),
+    ApplyRamPreset(u32, u32),
     OxideBoostStackFinished(Result<(Instance, OxideStackReport), String>),
     ImportMrpackPathChanged(String),
     ImportLocalMrpackSubmit,
@@ -339,7 +343,9 @@ pub enum Message {
     UpdateInstallFinished(Result<UpdateInstallOutcome, String>),
     RunHooksToggled(bool),
     SaveGlobalSettings,
+    ToggleAdvancedSettings,
     RefreshJavaRuntimes,
+    JavaRuntimesLoaded(Vec<JavaRuntime>, Vec<RuntimeHealthReport>, bool),
     DownloadJavaRuntime(u32),
     JavaDownloadFinished(Result<JavaRuntime, String>),
     RunNativeBenchmark,
@@ -449,6 +455,8 @@ pub struct OxideApp {
     pub java_health: Vec<RuntimeHealthReport>,
     pub downloading_java: Option<u32>,
     pub boosting_fps: bool,
+    pub dismissed_hardware_tip: bool,
+    pub show_advanced_settings: bool,
     pub benchmark_running: bool,
     pub last_benchmark: Option<NativeBenchmarkReport>,
     pub checking_updates: bool,
@@ -476,11 +484,9 @@ impl OxideApp {
         let instances = InstanceManager::new(&ctx.paths).list().unwrap_or_default();
         let script_store = ScriptStore::load(&ctx.paths).unwrap_or_default();
         let hardware = HardwareProfile::detect();
-        let java_runtimes = discover_java_runtimes(&ctx.paths.runtimes_dir());
-        let java_health = java_runtimes
-            .iter()
-            .map(|r| audit_runtime_dependencies(&r.path))
-            .collect();
+        // Discover Java runtimes asynchronously on background pool so launcher opens instantly (<150ms on Windows/Linux)
+        let java_runtimes = Vec::new();
+        let java_health = Vec::new();
 
         let selected_instance_id = config
             .last_selected_instance
@@ -607,6 +613,8 @@ impl OxideApp {
             java_health,
             downloading_java: None,
             boosting_fps: false,
+            dismissed_hardware_tip: false,
+            show_advanced_settings: false,
             benchmark_running: false,
             last_benchmark: None,
             checking_updates: false,
@@ -654,9 +662,32 @@ impl OxideApp {
             Task::none()
         };
 
+        let runtimes_dir = app.ctx.paths.runtimes_dir();
+        let java_scan_task = Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let runtimes = discover_java_runtimes(&runtimes_dir);
+                    let health = runtimes
+                        .iter()
+                        .map(|r| audit_runtime_dependencies(&r.path))
+                        .collect();
+                    (runtimes, health)
+                })
+                .await
+                .unwrap_or_default()
+            },
+            |(r, h)| Message::JavaRuntimesLoaded(r, h, false),
+        );
+
         (
             app,
-            Task::batch([manifest_task, modrinth_task, avatar_tasks, update_task]),
+            Task::batch([
+                manifest_task,
+                modrinth_task,
+                avatar_tasks,
+                update_task,
+                java_scan_task,
+            ]),
         )
     }
 
@@ -1711,6 +1742,38 @@ impl OxideApp {
                 }
                 Task::none()
             }
+            Message::ApplyLowEndPreset(id) => {
+                // 1-click low-end optimization: PotatoPc preset + 1280x720 window + MC 26.3 Fast configs & FPS mods
+                self.config.boost_preset = BoostPreset::PotatoPc.key().to_string();
+                let _ = self.config.save(&self.ctx.paths.config_file());
+                if let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) {
+                    inst.window_width = Some(1280);
+                    inst.window_height = Some(720);
+                    inst.fullscreen = false;
+                    inst.oxide_boost = true;
+                    let _ = InstanceManager::new(&self.ctx.paths).save(inst);
+                }
+                self.edit_inst_width = "1280".to_string();
+                self.edit_inst_height = "720".to_string();
+                self.edit_inst_fullscreen = false;
+                self.dismissed_hardware_tip = true;
+                self.update(Message::ApplyOxideBoostStack(id))
+            }
+            Message::DismissHardwareTip => {
+                self.dismissed_hardware_tip = true;
+                Task::none()
+            }
+            Message::ApplyResolutionPreset(w, h) => {
+                self.edit_inst_width = w.map(|v| v.to_string()).unwrap_or_default();
+                self.edit_inst_height = h.map(|v| v.to_string()).unwrap_or_default();
+                self.edit_inst_fullscreen = false;
+                Task::none()
+            }
+            Message::ApplyRamPreset(min_mb, max_mb) => {
+                self.edit_inst_min_ram = min_mb;
+                self.edit_inst_max_ram = max_mb;
+                Task::none()
+            }
             Message::ApplyOxideBoostStack(id) => {
                 let vi = self.i18n().is_vi();
                 if self.boosting_fps {
@@ -2115,6 +2178,10 @@ impl OxideApp {
                             }
                         }
 
+                        let _ = log_tx.send(GameLogEntry::system(format!(
+                            "[Launch] {}",
+                            spec.prepare_summary
+                        )));
                         let _ = log_tx.send(GameLogEntry::system(format!(
                             "Launching Java {}: {} | MainClass: {}",
                             spec.java_major,
@@ -3541,27 +3608,47 @@ impl OxideApp {
                 }
                 Task::none()
             }
+            Message::ToggleAdvancedSettings => {
+                self.show_advanced_settings = !self.show_advanced_settings;
+                Task::none()
+            }
             Message::RefreshJavaRuntimes => {
-                let vi = self.i18n().is_vi();
-                self.java_runtimes = discover_java_runtimes(&self.ctx.paths.runtimes_dir());
-                self.java_health = self
-                    .java_runtimes
-                    .iter()
-                    .map(|r| audit_runtime_dependencies(&r.path))
-                    .collect();
                 self.native_bridge_path = locate_native_bridge_lib();
                 self.companion_mod_path = locate_companion_mod_jar();
-                self.set_banner(
-                    StatusKind::Info,
-                    if vi {
-                        format!(
-                            "Tìm thấy {} phiên bản Java Runtime.",
-                            self.java_runtimes.len()
-                        )
-                    } else {
-                        format!("Detected {} Java Runtime(s).", self.java_runtimes.len())
+                let runtimes_dir = self.ctx.paths.runtimes_dir();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let runtimes = discover_java_runtimes(&runtimes_dir);
+                            let health = runtimes
+                                .iter()
+                                .map(|r| audit_runtime_dependencies(&r.path))
+                                .collect();
+                            (runtimes, health)
+                        })
+                        .await
+                        .unwrap_or_default()
                     },
-                );
+                    |(r, h)| Message::JavaRuntimesLoaded(r, h, true),
+                )
+            }
+            Message::JavaRuntimesLoaded(runtimes, health, notify) => {
+                let vi = self.i18n().is_vi();
+                self.java_runtimes = runtimes;
+                self.java_health = health;
+                if notify {
+                    self.set_banner(
+                        StatusKind::Info,
+                        if vi {
+                            format!(
+                                "Tìm thấy {} phiên bản Java Runtime.",
+                                self.java_runtimes.len()
+                            )
+                        } else {
+                            format!("Detected {} Java Runtime(s).", self.java_runtimes.len())
+                        },
+                    );
+                }
                 Task::none()
             }
             Message::DownloadJavaRuntime(major) => {

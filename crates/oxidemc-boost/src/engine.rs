@@ -178,8 +178,14 @@ pub fn apply_zero_impact_configs(
             ("maxFps", "260"),
             ("renderDistance", "6"),
             ("simulationDistance", "5"),
+            // Legacy (<=1.21.10) + Modern MC 26.x graphics/leaves/clouds keys
             ("graphicsMode", "0"),
+            ("graphicsPreset", "\"fast\""),
+            ("cutoutLeaves", "false"),
+            ("improvedTransparency", "false"),
+            ("chunkSectionFadeInTime", "0.0"),
             ("renderClouds", "\"false\""),
+            ("cloudStatus", "\"off\""),
             ("ao", "false"),
             ("biomeBlendRadius", "0"),
             ("mipmapLevels", "0"),
@@ -194,7 +200,12 @@ pub fn apply_zero_impact_configs(
             ("renderDistance", "7"),
             ("simulationDistance", "5"),
             ("graphicsMode", "0"),
+            ("graphicsPreset", "\"fast\""),
+            ("cutoutLeaves", "false"),
+            ("improvedTransparency", "false"),
+            ("chunkSectionFadeInTime", "0.0"),
             ("renderClouds", "\"fast\""),
+            ("cloudStatus", "\"fast\""),
             ("ao", "false"),
             ("biomeBlendRadius", "0"),
             ("mipmapLevels", "0"),
@@ -276,6 +287,8 @@ mod tests {
         assert!(opts.contains("renderDistance:6"));
         assert!(opts.contains("simulationDistance:5"));
         assert!(opts.contains("ao:false"));
+        assert!(opts.contains("graphicsPreset:\"fast\""));
+        assert!(opts.contains("cutoutLeaves:false"));
         assert!(!opts.contains("renderDistance:12"));
     }
 }
