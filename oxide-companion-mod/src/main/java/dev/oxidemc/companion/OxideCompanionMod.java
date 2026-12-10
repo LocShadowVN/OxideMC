@@ -46,7 +46,6 @@ public final class OxideCompanionMod implements ClientModInitializer {
             if (initAttempted) {
                 return;
             }
-            initAttempted = true;
             try {
                 OxideNativeBridge candidate = OxideNativeBridge.loadFromSystemProperty();
                 if (candidate == null) {
@@ -60,12 +59,15 @@ public final class OxideCompanionMod implements ClientModInitializer {
                 }
                 OxideNativeRuntime rt = new OxideNativeRuntime(candidate);
                 String report = rt.runStartupSelfTest();
+                // Publish fastHandlesReady BEFORE runtime & initAttempted so worker threads never race into -1L fallback
+                boolean fastOk = OxideFastHandles.READY;
+                fastHandlesReady = fastOk;
                 runtime = rt;
-                // Initialize static-final C2-inlinable MethodHandle table AFTER symbol lookup succeeds
-                fastHandlesReady = OxideFastHandles.READY;
-                System.out.println("[OxideCompanion] Connected to Rust liboxidemc_native — " + report + " (C2FastHandles=" + fastHandlesReady + ")");
+                System.out.println("[OxideCompanion] Connected to Rust liboxidemc_native — " + report + " (C2FastHandles=" + fastOk + ")");
             } catch (Throwable t) {
                 System.err.println("[OxideCompanion] Native FFM bridge disabled: " + t.getMessage());
+            } finally {
+                initAttempted = true;
             }
         }
     }

@@ -23,4 +23,4 @@ pub mod occlusion;
 pub mod palette;
 pub mod physics;
 
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;

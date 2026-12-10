@@ -167,8 +167,14 @@ public final class OxideChunkSectionBridge {
      * Returns packed `nonEmpty | (tickingBlocks << 16) | (tickingFluids << 32)` or `-1L` to fall back to vanilla Java.
      */
     public static long countSectionBlocks(Object section) {
-        if (section == null || !OxideCompanionMod.isFastReady()) {
+        if (section == null) {
             return -1L;
+        }
+        if (!OxideCompanionMod.isFastReady()) {
+            OxideCompanionMod.bridgeOrInit();
+            if (!OxideCompanionMod.isFastReady()) {
+                return -1L;
+            }
         }
         if (!ensureHandles(section)) {
             return -1L;

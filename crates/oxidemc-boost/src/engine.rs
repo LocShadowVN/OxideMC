@@ -1,5 +1,5 @@
 use crate::hardware::HardwareProfile;
-use crate::profile::BoostPreset;
+use crate::profile::{BoostPreset, is_companion_supported_mc_version};
 use oxidemc_core::CoreResult;
 use oxidemc_core::download::DownloadProgress;
 use oxidemc_core::instance::{ContentKind, Instance};
@@ -10,7 +10,8 @@ use std::path::Path;
 use tokio::sync::mpsc;
 
 /// Curated zero-gameplay-impact Ultra-FPS stack for Oxide Fast Loader.
-/// Every mod strictly preserves vanilla game mechanics, redstone, AI, and multiplayer parity.
+/// Complementary to OxideEngine's native Rust Mixins (which directly handle LazyDFU, 3D DDA
+/// Entity/BlockEntity/Particle occlusion, BitStorage, DataLayer lighting, Heightmaps, Noise & Voronoi).
 pub const OXIDE_ULTRA_FPS_MODS: &[(&str, &str)] = &[
     ("sodium", "Modern OpenGL chunk rendering engine"),
     ("lithium", "Zero-parity-loss physics, tick & AI optimizer"),
@@ -20,10 +21,6 @@ pub const OXIDE_ULTRA_FPS_MODS: &[(&str, &str)] = &[
     ),
     ("ferrite-core", "Cuts blockstate memory footprint by ~45%"),
     (
-        "entityculling",
-        "Async path-tracing occlusion culling for hidden entities",
-    ),
-    (
         "moreculling",
         "Culls hidden leaves, item frames & block-entity faces",
     ),
@@ -31,14 +28,62 @@ pub const OXIDE_ULTRA_FPS_MODS: &[(&str, &str)] = &[
         "badoptimizations",
         "Skips redundant client lightmap, sky & telemetry overhead",
     ),
-    ("modernfix", "Fast bootstrap & dynamic resource loading"),
 ];
+
+/// Java mods only installed on legacy MC versions (<26.x) where OxideEngine's Rust Mixins are inactive.
+const LEGACY_ONLY_FPS_MODS: &[(&str, &str)] = &[(
+    "entityculling",
+    "Async path-tracing occlusion culling (legacy MC fallback)",
+)];
 
 #[derive(Debug, Clone)]
 pub struct OxideStackReport {
     pub installed: Vec<String>,
     pub skipped_incompatible: Vec<String>,
+    pub replaced_by_rust: Vec<String>,
     pub configs_written: Vec<String>,
+}
+
+/// Disable legacy Java mods (`entityculling`, `lazydfu`) on MC 26.x+ instances so OxideEngine's
+/// native Rust 3D DDA Occlusion and LazyDFU Mixins take over instead of yielding to Java mods.
+pub fn disable_superseded_java_mods(instance_dir: &Path, mc_version: &str) -> Vec<String> {
+    if !is_companion_supported_mc_version(mc_version) {
+        return Vec::new();
+    }
+    let mods_dir = instance_dir.join("mods");
+    let Ok(entries) = std::fs::read_dir(&mods_dir) else {
+        return Vec::new();
+    };
+    let mut disabled = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !lower.ends_with(".jar") {
+            continue;
+        }
+        let superseded = lower.starts_with("entityculling")
+            || lower.contains("entity-culling")
+            || lower.contains("entity_culling")
+            || lower.starts_with("lazydfu");
+        if !superseded {
+            continue;
+        }
+        let target = mods_dir.join(format!("{name}.disabled"));
+        if oxidemc_core::security::rename_with_retry(&path, &target).is_ok() {
+            disabled.push(name.to_string());
+        }
+    }
+    disabled.sort();
+    disabled
 }
 
 /// Install all compatible mods from `OXIDE_ULTRA_FPS_MODS` and apply hardware-tuned zero-impact configs.
@@ -53,7 +98,13 @@ pub async fn install_oxide_fps_stack(
     let mut installed = Vec::new();
     let mut skipped_incompatible = Vec::new();
 
-    for (slug, _desc) in OXIDE_ULTRA_FPS_MODS {
+    let rust_supported = is_companion_supported_mc_version(&instance.mc_version);
+    let mut stack: Vec<(&str, &str)> = OXIDE_ULTRA_FPS_MODS.to_vec();
+    if !rust_supported {
+        stack.extend_from_slice(LEGACY_ONLY_FPS_MODS);
+    }
+
+    for (slug, _desc) in stack {
         match install_project_with_deps(
             http,
             paths,
@@ -82,11 +133,14 @@ pub async fn install_oxide_fps_stack(
         }
     }
 
-    let configs_written = apply_zero_impact_configs(&instance.game_dir(paths), hw, preset)?;
+    let game_dir = instance.game_dir(paths);
+    let replaced_by_rust = disable_superseded_java_mods(&game_dir, &instance.mc_version);
+    let configs_written = apply_zero_impact_configs(&game_dir, hw, preset)?;
 
     Ok(OxideStackReport {
         installed,
         skipped_incompatible,
+        replaced_by_rust,
         configs_written,
     })
 }
@@ -290,5 +344,28 @@ mod tests {
         assert!(opts.contains("graphicsPreset:\"fast\""));
         assert!(opts.contains("cutoutLeaves:false"));
         assert!(!opts.contains("renderDistance:12"));
+    }
+
+    #[test]
+    fn disables_superseded_java_culling_mods_only_on_rust_supported_mc() {
+        let tmp = tempdir().unwrap();
+        let mods = tmp.path().join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("entityculling-fabric-1.8.0.jar"), b"jar").unwrap();
+        std::fs::write(mods.join("sodium-fabric-0.8.0.jar"), b"jar").unwrap();
+
+        // Legacy MC 1.21.4 must keep entityculling active
+        assert!(disable_superseded_java_mods(tmp.path(), "1.21.4").is_empty());
+        assert!(mods.join("entityculling-fabric-1.8.0.jar").is_file());
+
+        // Modern MC 26.3 switches over to OxideEngine Rust 3D DDA Occlusion
+        let disabled = disable_superseded_java_mods(tmp.path(), "26.3");
+        assert_eq!(disabled, vec!["entityculling-fabric-1.8.0.jar"]);
+        assert!(!mods.join("entityculling-fabric-1.8.0.jar").exists());
+        assert!(
+            mods.join("entityculling-fabric-1.8.0.jar.disabled")
+                .is_file()
+        );
+        assert!(mods.join("sodium-fabric-0.8.0.jar").is_file());
     }
 }

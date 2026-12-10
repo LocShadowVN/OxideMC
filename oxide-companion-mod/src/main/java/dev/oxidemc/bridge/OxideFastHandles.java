@@ -8,7 +8,7 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 
 /**
- * HotSpot C2 Constant-Folded (`static final MethodHandle`) FFM Dispatch Table (ABI v7).
+ * HotSpot C2 Constant-Folded (`static final MethodHandle`) FFM Dispatch Table (ABI v8).
  *
  * Unlike instance-field MethodHandles, `static final MethodHandle` fields are constant-folded by
  * HotSpot C2 JIT into direct inline native calls (~2–4 ns overhead) and allow C2 Escape Analysis
@@ -30,14 +30,18 @@ public final class OxideFastHandles {
     private static final MethodHandle PERLIN_SAMPLE;
     private static final MethodHandle PERLIN_SAMPLE_EX;
     private static final MethodHandle NORMAL_NOISE_SAMPLE;
+    private static final MethodHandle NORMAL_NOISE_SAMPLE_BATCH;
     private static final MethodHandle BLENDED_NOISE_SAMPLE;
     private static final MethodHandle BLENDED_NOISE_SAMPLE_BATCH;
     private static final MethodHandle PERLIN_SIMPLEX_SAMPLE;
     private static final MethodHandle BIOME_VORONOI_CORNER;
     private static final MethodHandle COUNT_SECTION_BLOCKS_FROM_BITSTORAGE;
     private static final MethodHandle COMPUTE_HEIGHTMAP_FROM_BITSTORAGE;
+    private static final MethodHandle COMPUTE_MULTI_HEIGHTMAP_FROM_BITSTORAGE;
     private static final MethodHandle DATALAYER_IS_EMPTY;
+    private static final MethodHandle DATALAYER_UNIFORM_NIBBLE;
     private static final MethodHandle DATALAYER_FILL;
+    private static final MethodHandle DATALAYER_COPY;
     private static final MethodHandle SIMPLEX_SAMPLE_2D;
     private static final MethodHandle SIMPLEX_SAMPLE_3D;
     private static final MethodHandle TRILINEAR_CELL_FILL;
@@ -52,14 +56,18 @@ public final class OxideFastHandles {
         MethodHandle mhPerlin = null;
         MethodHandle mhPerlinEx = null;
         MethodHandle mhNormal = null;
+        MethodHandle mhNormalBatch = null;
         MethodHandle mhBlended = null;
         MethodHandle mhBlendedBatch = null;
         MethodHandle mhSimplex = null;
         MethodHandle mhVoronoi = null;
         MethodHandle mhCountBlocks = null;
         MethodHandle mhHeightmap = null;
+        MethodHandle mhMultiHeightmap = null;
         MethodHandle mhLayerEmpty = null;
+        MethodHandle mhLayerUniform = null;
         MethodHandle mhLayerFill = null;
+        MethodHandle mhLayerCopy = null;
         MethodHandle mhSimplex2d = null;
         MethodHandle mhSimplex3d = null;
         MethodHandle mhTrilinear = null;
@@ -132,6 +140,16 @@ public final class OxideFastHandles {
                     ),
                     CRITICAL_NO_HEAP
                 );
+                mhNormalBatch = LINKER.downcallHandle(
+                    lookup.find("oxidemc_normal_noise_sample_batch").orElseThrow(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_LONG,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_LONG, ValueLayout.ADDRESS
+                    ),
+                    CRITICAL_HEAP
+                );
                 mhBlended = LINKER.downcallHandle(
                     lookup.find("oxidemc_blended_noise_sample").orElseThrow(),
                     FunctionDescriptor.of(
@@ -187,15 +205,37 @@ public final class OxideFastHandles {
                     ),
                     CRITICAL_HEAP
                 );
+                mhMultiHeightmap = LINKER.downcallHandle(
+                    lookup.find("oxidemc_compute_multi_heightmap_from_bitstorage").orElseThrow(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_BYTE,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+                        ValueLayout.ADDRESS
+                    ),
+                    CRITICAL_HEAP
+                );
                 mhLayerEmpty = LINKER.downcallHandle(
                     lookup.find("oxidemc_datalayer_is_empty").orElseThrow(),
                     FunctionDescriptor.of(ValueLayout.JAVA_BYTE, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG),
+                    CRITICAL_HEAP
+                );
+                mhLayerUniform = LINKER.downcallHandle(
+                    lookup.find("oxidemc_datalayer_uniform_nibble").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG),
                     CRITICAL_HEAP
                 );
                 mhLayerFill = LINKER.downcallHandle(
                     lookup.find("oxidemc_datalayer_fill").orElseThrow(),
                     FunctionDescriptor.of(
                         ValueLayout.JAVA_BYTE, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_BYTE
+                    ),
+                    CRITICAL_HEAP
+                );
+                mhLayerCopy = LINKER.downcallHandle(
+                    lookup.find("oxidemc_datalayer_copy").orElseThrow(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_BYTE, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG
                     ),
                     CRITICAL_HEAP
                 );
@@ -239,14 +279,18 @@ public final class OxideFastHandles {
         PERLIN_SAMPLE = mhPerlin;
         PERLIN_SAMPLE_EX = mhPerlinEx;
         NORMAL_NOISE_SAMPLE = mhNormal;
+        NORMAL_NOISE_SAMPLE_BATCH = mhNormalBatch;
         BLENDED_NOISE_SAMPLE = mhBlended;
         BLENDED_NOISE_SAMPLE_BATCH = mhBlendedBatch;
         PERLIN_SIMPLEX_SAMPLE = mhSimplex;
         BIOME_VORONOI_CORNER = mhVoronoi;
         COUNT_SECTION_BLOCKS_FROM_BITSTORAGE = mhCountBlocks;
         COMPUTE_HEIGHTMAP_FROM_BITSTORAGE = mhHeightmap;
+        COMPUTE_MULTI_HEIGHTMAP_FROM_BITSTORAGE = mhMultiHeightmap;
         DATALAYER_IS_EMPTY = mhLayerEmpty;
+        DATALAYER_UNIFORM_NIBBLE = mhLayerUniform;
         DATALAYER_FILL = mhLayerFill;
+        DATALAYER_COPY = mhLayerCopy;
         SIMPLEX_SAMPLE_2D = mhSimplex2d;
         SIMPLEX_SAMPLE_3D = mhSimplex3d;
         TRILINEAR_CELL_FILL = mhTrilinear;
@@ -310,6 +354,17 @@ public final class OxideFastHandles {
         return (double) NORMAL_NOISE_SAMPLE.invokeExact(h1, h2, valueFactor, x, y, z);
     }
 
+    public static long normalNoiseSampleBatch(
+        long h1, long h2, double valueFactor,
+        double[] xs, double[] ys, double[] zs, int count, double[] out
+    ) throws Throwable {
+        return (long) NORMAL_NOISE_SAMPLE_BATCH.invokeExact(
+            h1, h2, valueFactor,
+            MemorySegment.ofArray(xs), MemorySegment.ofArray(ys), MemorySegment.ofArray(zs),
+            (long) count, MemorySegment.ofArray(out)
+        );
+    }
+
     public static double blendedNoiseSample(long handle, int bx, int by, int bz) throws Throwable {
         return (double) BLENDED_NOISE_SAMPLE.invokeExact(handle, bx, by, bz);
     }
@@ -353,13 +408,33 @@ public final class OxideFastHandles {
         )) != 0;
     }
 
+    public static boolean computeMultiHeightmapFromBitstorage(
+        long[] words, int bits, byte[] paletteBitmasks, int paletteLen, int mapCount, byte[] outHeightsFlat
+    ) throws Throwable {
+        return ((byte) COMPUTE_MULTI_HEIGHTMAP_FROM_BITSTORAGE.invokeExact(
+            MemorySegment.ofArray(words), (long) words.length, bits,
+            MemorySegment.ofArray(paletteBitmasks), (long) paletteLen, (long) mapCount,
+            MemorySegment.ofArray(outHeightsFlat)
+        )) != 0;
+    }
+
     public static boolean dataLayerIsEmpty(byte[] data) throws Throwable {
         return ((byte) DATALAYER_IS_EMPTY.invokeExact(MemorySegment.ofArray(data), (long) data.length)) != 0;
+    }
+
+    public static int dataLayerUniformNibble(byte[] data) throws Throwable {
+        return (int) DATALAYER_UNIFORM_NIBBLE.invokeExact(MemorySegment.ofArray(data), (long) data.length);
     }
 
     public static boolean dataLayerFill(byte[] data, int nibble) throws Throwable {
         return ((byte) DATALAYER_FILL.invokeExact(
             MemorySegment.ofArray(data), (long) data.length, (byte) (nibble & 0x0F)
+        )) != 0;
+    }
+
+    public static boolean dataLayerCopy(byte[] src, byte[] dst) throws Throwable {
+        return ((byte) DATALAYER_COPY.invokeExact(
+            MemorySegment.ofArray(src), MemorySegment.ofArray(dst), (long) Math.min(src.length, dst.length)
         )) != 0;
     }
 

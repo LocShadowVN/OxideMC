@@ -51,6 +51,7 @@ public final class OxidePerlinBridge {
     private static Field fSimplexXo;
     private static Field fSimplexYo;
     private static volatile Field fSingleSimplexPerm;
+    private static volatile Method mNoiseHolderNoise;
 
     public record NormalNoiseData(long firstHandle, long secondHandle, double valueFactor) {}
 
@@ -217,6 +218,31 @@ public final class OxidePerlinBridge {
                 return null;
             }
             return new NormalNoiseData(h1, h2, valueFactor);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Extract and compile the inner `NormalNoise` from a `DensityFunction.NoiseHolder` record (`null` on fallback).
+     */
+    public static NormalNoiseData compileDensityNoiseHolder(Object noiseHolder) {
+        if (noiseHolder == null) {
+            return null;
+        }
+        try {
+            Method m = mNoiseHolderNoise;
+            if (m == null) {
+                synchronized (OxidePerlinBridge.class) {
+                    m = mNoiseHolderNoise;
+                    if (m == null) {
+                        m = noiseHolder.getClass().getMethod("noise");
+                        mNoiseHolderNoise = m;
+                    }
+                }
+            }
+            Object normalNoise = m.invoke(noiseHolder);
+            return normalNoise != null ? compileNormalNoise(normalNoise) : null;
         } catch (Throwable ignored) {
             return null;
         }
@@ -410,7 +436,7 @@ public final class OxidePerlinBridge {
                     active++;
                 }
             }
-            if (active < 3) {
+            if (active < 2) {
                 return 0L;
             }
 

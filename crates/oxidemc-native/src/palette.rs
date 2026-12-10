@@ -287,6 +287,68 @@ pub fn compute_heightmap_from_bitstorage(
     true
 }
 
+/// Single-pass multi-heightmap scan (up to 8 heightmap predicates simultaneously) directly from
+/// `SimpleBitStorage` + per-palette bitmask (`bit h` = 1 if palette entry blocks heightmap `h`).
+///
+/// Writes `map_count * 256` bytes into `out_heights_flat` (`h * 256 + (z << 4) + x`, where `0` = empty
+/// column and `1..=16` = `max_local_y + 1`), decoding `words` only ONCE for all heightmaps (~1.1 µs).
+pub fn compute_multi_heightmaps_from_bitstorage(
+    words: &[u64],
+    bits: u32,
+    palette_bitmasks: &[u8],
+    map_count: usize,
+    out_heights_flat: &mut [u8],
+) -> bool {
+    if bits == 0
+        || bits > 16
+        || palette_bitmasks.is_empty()
+        || map_count == 0
+        || map_count > 8
+        || out_heights_flat.len() < map_count * 256
+    {
+        return false;
+    }
+    let values_per_word = 64usize / (bits as usize);
+    let needed = SECTION_VOLUME.div_ceil(values_per_word);
+    if words.len() < needed {
+        return false;
+    }
+    let total_out = map_count * 256;
+    out_heights_flat[..total_out].fill(0);
+
+    let mask = (1u64 << bits) - 1;
+    let pal_len = palette_bitmasks.len();
+    let valid_map_bits = if map_count == 8 {
+        0xFFu8
+    } else {
+        (1u8 << map_count) - 1
+    };
+    let mut idx = 0usize;
+
+    for &word in words.iter().take(needed) {
+        let mut w = word;
+        let count = (SECTION_VOLUME - idx).min(values_per_word);
+        for _ in 0..count {
+            let p_idx = (w & mask) as usize;
+            w >>= bits;
+            if p_idx < pal_len {
+                let mut m = palette_bitmasks[p_idx] & valid_map_bits;
+                if m != 0 {
+                    let y_plus_1 = ((idx >> 8) + 1) as u8;
+                    let col = idx & 255;
+                    while m != 0 {
+                        let h = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        out_heights_flat[(h << 8) | col] = y_plus_1;
+                    }
+                }
+            }
+            idx += 1;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,5 +442,15 @@ mod tests {
         assert_eq!(heights[(9 << 4) | 5], 8);
         assert_eq!(heights[(3 << 4) | 2], 4);
         assert_eq!(heights[0], 4);
+
+        // Multi-heightmap single-pass check: map 0 = solid (1,2), map 1 = solid+fluid (1,2,3)
+        let mut multi = [0u8; 512];
+        let bitmasks = [0b00u8, 0b11u8, 0b11u8, 0b10u8];
+        assert!(compute_multi_heightmaps_from_bitstorage(
+            &words, 4, &bitmasks, 2, &mut multi
+        ));
+        assert_eq!(&multi[..256], &heights[..]);
+        assert_eq!(multi[256 + ((3 << 4) | 2)], 12);
+        assert_eq!(multi[256 + ((9 << 4) | 5)], 8);
     }
 }

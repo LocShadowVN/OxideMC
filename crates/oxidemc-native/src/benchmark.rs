@@ -10,7 +10,9 @@ use crate::biome::voronoi_biome_corner;
 use crate::compression::{zlib_compress, zlib_decompress};
 use crate::frustum::Frustum;
 use crate::greedy_mesh::{SECTION_VOLUME, greedy_mesh_section, voxel_index};
-use crate::lighting::{DATA_LAYER_BYTES, datalayer_fill, datalayer_is_empty};
+use crate::lighting::{
+    DATA_LAYER_BYTES, datalayer_fill, datalayer_is_empty, datalayer_uniform_nibble,
+};
 use crate::noise::{CompiledBlendedNoise, CompiledPerlinNoise};
 use crate::occlusion::{is_ray_occluded, pack_opaque_bitset};
 use crate::palette::{
@@ -286,14 +288,15 @@ pub fn run_self_benchmark() -> NativeBenchmarkReport {
     let scan_elapsed = t8.elapsed().as_secs_f64().max(1e-9);
     let section_scan_ksections_per_sec = (scan_iters as f64 / scan_elapsed) / 1000.0;
 
-    // 10. ABI v7 SIMD 4-bit Chunk Lighting DataLayer benchmark
+    // 10. ABI v8 SIMD 4-bit Chunk Lighting DataLayer benchmark (fill + uniform/empty check)
     let mut light_buf = [0u8; DATA_LAYER_BYTES];
     let light_iters = 50_000usize;
     let t9 = Instant::now();
-    let mut l_acc = 0usize;
+    let mut l_acc = 0i64;
     for i in 0..light_iters {
         datalayer_fill(&mut light_buf, (i & 15) as u8);
-        l_acc += usize::from(datalayer_is_empty(black_box(&light_buf)));
+        l_acc += i64::from(datalayer_uniform_nibble(black_box(&light_buf)));
+        l_acc += i64::from(datalayer_is_empty(black_box(&light_buf)));
     }
     black_box(l_acc);
     let light_elapsed = t9.elapsed().as_secs_f64().max(1e-9);

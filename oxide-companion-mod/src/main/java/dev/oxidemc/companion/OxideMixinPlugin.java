@@ -13,15 +13,16 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 import org.spongepowered.asm.service.MixinService;
 
 /**
- * Self-verifying Mixin Config Plugin for Oxide Companion Mod.
+ * Self-verifying Mixin Config Plugin for Oxide Companion Mod (ABI v8, MC 26.x+ unobfuscated).
  *
- * Before Sponge Mixin weaves any hook, this plugin inspects the runtime Minecraft bytecode via
- * ASM {@link ClassNode} to guarantee every target class, method descriptor, and shadowed field
- * matches the active Minecraft build — preventing version-mismatch crashes while auto-disabling
- * hooks superseded by user-installed mods (ModernFix, LazyDFU, EntityCulling).
+ * Inspects runtime Minecraft bytecode via ASM {@link ClassNode} before weaving each Mixin so
+ * every target class, method descriptor, and shadowed field matches 100% — never crashing on
+ * version differences while keeping Rust Mixins ACTIVE by default (including Voronoi Biomes
+ * alongside Lithium and LazyDFU alongside ModernFix via priority 1200).
  */
 public final class OxideMixinPlugin implements IMixinConfigPlugin {
     private static final List<String> ENABLED = Collections.synchronizedList(new ArrayList<>());
+    private static final List<String> YIELDED = Collections.synchronizedList(new ArrayList<>());
     private static final List<String> SKIPPED = Collections.synchronizedList(new ArrayList<>());
 
     private boolean globalEnabled = true;
@@ -44,256 +45,365 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
             return false;
         }
 
-        boolean apply = switch (shortName) {
+        // Returns null when approved, "" when silently skipping an alternate-MC overload,
+        // "yield:<mod>" when intentionally yielding, or "<reason>" when incompatible.
+        String rejectReason = switch (shortName) {
             case "LazyDataFixerMixin" -> checkLazyDfu(targetClassName);
             case "RustBitStorageMixin" -> checkBitStorage(targetClassName);
             case "RustChunkSectionCountsMixin" -> checkChunkSectionCounts(targetClassName);
+            case "RustHeightmapMixin" -> checkHeightmap(targetClassName);
             case "RustDataLayerMixin" -> checkDataLayer(targetClassName);
             case "RustPerlinNoiseMixin" -> checkPerlinNoise(targetClassName, false);
             case "RustPerlinNoiseExMixin" -> checkPerlinNoise(targetClassName, true);
             case "RustNormalNoiseMixin" -> checkNormalNoise(targetClassName);
+            case "RustDensityNoiseBatchMixin" -> checkDensityNoiseBatch(targetClassName);
             case "RustBlendedNoiseMixin" -> checkBlendedNoise(targetClassName);
             case "RustPerlinSimplexNoiseMixin" -> checkPerlinSimplex(targetClassName);
             case "RustSimplexNoiseMixin" -> checkSingleSimplex(targetClassName);
             case "RustBiomeVoronoiMixin" -> checkBiomeVoronoi(targetClassName);
             case "RustEntityOcclusionMixin" -> checkEntityOcclusion(targetClassName);
-            case "RustBlockEntityOcclusionMixin" -> checkBlockEntityOcclusion(targetClassName, false);
-            case "RustBlockEntityOcclusionV2Mixin" -> checkBlockEntityOcclusion(targetClassName, true);
+            case "RustBlockEntityOcclusionMixin" -> checkBlockEntityOcclusion(targetClassName, 3);
+            case "RustBlockEntityOcclusionV2Mixin" -> checkBlockEntityOcclusion(targetClassName, 4);
+            case "RustBlockEntityOcclusionV3Mixin" -> checkBlockEntityOcclusion(targetClassName, 5);
             case "FastParticleCullMixin" -> checkParticleCull(targetClassName);
             case "OxideDebugFpsHudMixin", "OxideDebugHudMixin" -> checkDebugHud(targetClassName);
-            default -> false;
+            default -> "unknown";
         };
 
-        if (apply) {
+        if (rejectReason == null) {
             ENABLED.add(shortName);
-        } else {
-            SKIPPED.add(shortName);
+            return true;
         }
-        return apply;
+        if (rejectReason.isEmpty()) {
+            // Non-matching alternate overload for another MC minor release — keep console clean
+            return false;
+        }
+        if (rejectReason.startsWith("yield:")) {
+            YIELDED.add(shortName + "(" + rejectReason + ")");
+        } else {
+            SKIPPED.add(shortName + "(" + rejectReason + ")");
+        }
+        return false;
     }
 
-    private boolean checkLazyDfu(String target) {
+    private String checkLazyDfu(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.lazydfu", "true"))) {
-            return false;
+            return "disabled";
         }
-        if (isModLoaded("modernfix") || isModLoaded("lazydfu")) {
-            return false;
+        if (isModLoaded("lazydfu")) {
+            return "yield:lazydfu";
         }
         ClassNode cn = loadNode(target);
-        return cn != null && hasMethod(
+        if (cn == null || !hasMethod(
             cn,
             "optimize",
             "(Ljava/util/Set;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"
-        );
+        )) {
+            return "no-signature";
+        }
+        return null;
     }
 
-    private boolean checkBitStorage(String target) {
+    private String checkBitStorage(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.bitstorage", "true"))) {
-            return false;
+            return "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return false;
+            return "no-native-lib";
         }
         ClassNode cn = loadNode(target);
-        return cn != null
-            && hasMethod(cn, "unpack", "([I)V")
-            && hasField(cn, "data", "[J")
-            && hasField(cn, "bits", "I")
-            && hasField(cn, "size", "I");
+        if (cn == null
+            || !hasMethod(cn, "unpack", "([I)V")
+            || !hasField(cn, "data", "[J")
+            || !hasField(cn, "bits", "I")
+            || !hasField(cn, "size", "I")) {
+            return "no-signature";
+        }
+        return null;
     }
 
-    private boolean checkChunkSectionCounts(String target) {
+    private String checkChunkSectionCounts(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.chunksection", "true"))) {
-            return false;
+            return "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return false;
+            return "no-native-lib";
         }
         ClassNode cn = loadNode(target);
-        return cn != null
-            && hasMethod(cn, "recalcBlockCounts", "()V")
-            && hasField(cn, "nonEmptyBlockCount", "S")
-            && hasField(cn, "tickingBlockCount", "S")
-            && hasField(cn, "tickingFluidCount", "S")
-            && hasFieldName(cn, "states");
+        if (cn == null
+            || !hasMethod(cn, "recalcBlockCounts", "()V")
+            || !hasField(cn, "nonEmptyBlockCount", "S")
+            || !hasField(cn, "tickingBlockCount", "S")
+            || !hasField(cn, "tickingFluidCount", "S")
+            || !hasFieldName(cn, "states")) {
+            return "no-signature";
+        }
+        return null;
     }
 
-    private boolean checkDataLayer(String target) {
+    private String checkHeightmap(String target) {
+        if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.heightmap", "true"))) {
+            return "disabled";
+        }
+        if (!hasNativeLibConfigured()) {
+            return "no-native-lib";
+        }
+        ClassNode cn = loadNode(target);
+        if (cn == null
+            || !hasMethod(cn, "primeHeightmaps", "(Lnet/minecraft/world/level/chunk/ChunkAccess;Ljava/util/Set;)V")
+            || !hasMethod(cn, "setFirstAvailable", "(III)V")
+            || !hasField(cn, "isOpaque", "Ljava/util/function/Predicate;")) {
+            return "no-signature";
+        }
+        return null;
+    }
+
+    private String checkDataLayer(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.lighting", "true"))) {
-            return false;
+            return "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return false;
+            return "no-native-lib";
         }
         ClassNode cn = loadNode(target);
-        return cn != null && hasMethod(cn, "packFilled", "(I)[B");
+        if (cn == null
+            || !hasField(cn, "data", "[B")
+            || !hasField(cn, "defaultValue", "I")
+            || !hasMethod(cn, "getData", "()[B")
+            || !hasMethod(cn, "copy", "()Lnet/minecraft/world/level/chunk/DataLayer;")
+            || !hasMethod(cn, "<init>", "(I)V")
+            || !hasMethod(cn, "<init>", "([B)V")) {
+            return "no-signature";
+        }
+        return null;
     }
 
-    private boolean checkSingleSimplex(String target) {
+    private String checkSingleSimplex(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
-            return false;
+            return "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return false;
+            return "no-native-lib";
         }
         ClassNode cn = loadNode(target);
-        return cn != null
-            && hasMethod(cn, "getValue", "(DD)D")
-            && hasMethod(cn, "getValue", "(DDD)D")
-            && hasField(cn, "p", "[I");
+        if (cn == null
+            || !hasMethod(cn, "getValue", "(DD)D")
+            || !hasMethod(cn, "getValue", "(DDD)D")
+            || !hasField(cn, "p", "[I")) {
+            return "no-signature";
+        }
+        return null;
     }
 
-    private boolean checkPerlinNoise(String target, boolean sixArgOverload) {
+    private String checkPerlinNoise(String target, boolean sixArgOverload) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
-            return false;
+            return "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return false;
+            return "no-native-lib";
         }
         ClassNode cn = loadNode(target);
         String desc = sixArgOverload ? "(DDDDDZ)D" : "(DDD)D";
-        return cn != null
-            && hasMethod(cn, "getValue", desc)
-            && hasFieldName(cn, "noiseLevels")
-            && hasFieldName(cn, "amplitudes")
-            && hasField(cn, "lowestFreqInputFactor", "D")
-            && hasField(cn, "lowestFreqValueFactor", "D");
+        if (cn == null
+            || !hasMethod(cn, "getValue", desc)
+            || !hasFieldName(cn, "noiseLevels")
+            || !hasFieldName(cn, "amplitudes")
+            || !hasField(cn, "lowestFreqInputFactor", "D")
+            || !hasField(cn, "lowestFreqValueFactor", "D")) {
+            // 6-arg overload was deprecated & removed in newer MC builds — don't report as skipped
+            return sixArgOverload ? "" : "no-signature";
+        }
+        return null;
     }
 
-    private boolean checkNormalNoise(String target) {
+    private String checkNormalNoise(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
-            return false;
+            return "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return false;
+            return "no-native-lib";
         }
         ClassNode cn = loadNode(target);
-        return cn != null
-            && hasMethod(cn, "getValue", "(DDD)D")
-            && hasFieldName(cn, "first")
-            && hasFieldName(cn, "second")
-            && hasField(cn, "valueFactor", "D");
+        if (cn == null
+            || !hasMethod(cn, "getValue", "(DDD)D")
+            || !hasFieldName(cn, "first")
+            || !hasFieldName(cn, "second")
+            || !hasField(cn, "valueFactor", "D")) {
+            return "no-signature";
+        }
+        return null;
     }
 
-    private boolean checkBlendedNoise(String target) {
+    private String checkDensityNoiseBatch(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
-            return false;
+            return "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return false;
+            return "no-native-lib";
         }
         ClassNode cn = loadNode(target);
-        return cn != null
-            && hasMethod(
+        if (cn == null
+            || !hasMethod(cn, "fillArray", "([DLnet/minecraft/world/level/levelgen/DensityFunction$ContextProvider;)V")
+            || !hasField(cn, "noise", "Lnet/minecraft/world/level/levelgen/DensityFunction$NoiseHolder;")
+            || !hasField(cn, "xzScale", "D")
+            || !hasField(cn, "yScale", "D")) {
+            return "no-signature";
+        }
+        return null;
+    }
+
+    private String checkBlendedNoise(String target) {
+        if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
+            return "disabled";
+        }
+        if (!hasNativeLibConfigured()) {
+            return "no-native-lib";
+        }
+        ClassNode cn = loadNode(target);
+        if (cn == null
+            || !hasMethod(
                 cn,
                 "compute",
                 "(Lnet/minecraft/world/level/levelgen/DensityFunction$FunctionContext;)D"
             )
-            && hasFieldName(cn, "mainNoise")
-            && hasFieldName(cn, "minLimitNoise")
-            && hasFieldName(cn, "maxLimitNoise")
-            && hasField(cn, "xzMultiplier", "D")
-            && hasField(cn, "yMultiplier", "D")
-            && hasField(cn, "xzFactor", "D")
-            && hasField(cn, "yFactor", "D")
-            && hasField(cn, "smearScaleMultiplier", "D");
+            || !hasFieldName(cn, "mainNoise")
+            || !hasFieldName(cn, "minLimitNoise")
+            || !hasFieldName(cn, "maxLimitNoise")
+            || !hasField(cn, "xzMultiplier", "D")
+            || !hasField(cn, "yMultiplier", "D")
+            || !hasField(cn, "xzFactor", "D")
+            || !hasField(cn, "yFactor", "D")
+            || !hasField(cn, "smearScaleMultiplier", "D")) {
+            return "no-signature";
+        }
+        return null;
     }
 
-    private boolean checkPerlinSimplex(String target) {
+    private String checkPerlinSimplex(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
-            return false;
+            return "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return false;
+            return "no-native-lib";
         }
         ClassNode cn = loadNode(target);
-        return cn != null
-            && hasMethod(cn, "getValue", "(DDZ)D")
-            && hasFieldName(cn, "noiseLevels")
-            && hasField(cn, "highestFreqInputFactor", "D")
-            && hasField(cn, "highestFreqValueFactor", "D");
+        if (cn == null
+            || !hasMethod(cn, "getValue", "(DDZ)D")
+            || !hasFieldName(cn, "noiseLevels")
+            || !hasField(cn, "highestFreqInputFactor", "D")
+            || !hasField(cn, "highestFreqValueFactor", "D")) {
+            return "no-signature";
+        }
+        return null;
     }
 
-    private boolean checkBiomeVoronoi(String target) {
+    private String checkBiomeVoronoi(String target) {
         String mode = System.getProperty("oxidemc.mixin.biome", "true");
-        if ("false".equalsIgnoreCase(mode) || !hasNativeLibConfigured()) {
-            return false;
+        if ("false".equalsIgnoreCase(mode)) {
+            return "disabled";
         }
-        if (!"force".equalsIgnoreCase(mode) && isModLoaded("lithium")) {
-            return false;
+        if (!hasNativeLibConfigured()) {
+            return "no-native-lib";
+        }
+        // Only yield to Lithium if the user explicitly opts out via -Doxidemc.mixin.biome=yield;
+        // default priority=1200 weaves cleanly on top of Lithium's BiomeManager without conflict.
+        if ("yield".equalsIgnoreCase(mode) && isModLoaded("lithium")) {
+            return "yield:lithium";
         }
         ClassNode cn = loadNode(target);
-        return cn != null
-            && hasMethod(
+        if (cn == null
+            || !hasMethod(
                 cn,
                 "getBiome",
                 "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;"
             )
-            && hasFieldName(cn, "noiseBiomeSource")
-            && hasField(cn, "biomeZoomSeed", "J");
+            || !hasFieldName(cn, "noiseBiomeSource")
+            || !hasField(cn, "biomeZoomSeed", "J")) {
+            return "no-signature";
+        }
+        return null;
     }
 
-    private boolean checkDebugHud(String target) {
+    private String checkDebugHud(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.hud", "true"))) {
-            return false;
+            return "disabled";
         }
         ClassNode cn = loadNode(target);
-        return cn != null && hasMethod(
+        if (cn == null || !hasMethod(
             cn,
             "display",
             "(Lnet/minecraft/client/gui/components/debug/DebugScreenDisplayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/chunk/LevelChunk;Lnet/minecraft/world/level/chunk/LevelChunk;)V"
-        );
+        )) {
+            return "";
+        }
+        return null;
     }
 
-    private boolean checkEntityOcclusion(String target) {
+    private String checkEntityOcclusion(String target) {
         String mode = System.getProperty("oxidemc.mixin.occlusion", "true");
-        if ("false".equalsIgnoreCase(mode) || !hasNativeLibConfigured()) {
-            return false;
+        if ("false".equalsIgnoreCase(mode)) {
+            return "disabled";
+        }
+        if (!hasNativeLibConfigured()) {
+            return "no-native-lib";
         }
         if (!"force".equalsIgnoreCase(mode) && isModLoaded("entityculling")) {
-            return false;
+            return "yield:entityculling";
         }
         ClassNode cn = loadNode(target);
-        return cn != null && hasMethod(
+        if (cn == null || !hasMethod(
             cn,
             "shouldRender",
             "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDD)Z"
-        );
+        )) {
+            return "no-signature";
+        }
+        return null;
     }
 
-    private boolean checkBlockEntityOcclusion(String target, boolean fourArgOverload) {
+    private String checkBlockEntityOcclusion(String target, int argCount) {
         String mode = System.getProperty("oxidemc.mixin.occlusion", "true");
-        if ("false".equalsIgnoreCase(mode) || !hasNativeLibConfigured()) {
-            return false;
+        if ("false".equalsIgnoreCase(mode)) {
+            return "disabled";
+        }
+        if (!hasNativeLibConfigured()) {
+            return "no-native-lib";
         }
         if (!"force".equalsIgnoreCase(mode) && isModLoaded("entityculling")) {
-            return false;
+            // Only log yield once for the primary variant
+            return argCount == 3 ? "yield:entityculling" : "";
         }
         ClassNode cn = loadNode(target);
         if (cn == null) {
-            return false;
+            return "";
         }
-        String exactDesc = fourArgOverload
-            ? "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;Z)Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;"
-            : "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;)Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;";
-        return hasMethod(cn, "tryExtractRenderState", exactDesc);
+        String exactDesc = switch (argCount) {
+            case 3 -> "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;)Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;";
+            case 4 -> "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;Z)Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;";
+            case 5 -> "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;ZLnet/minecraft/client/renderer/culling/Frustum;)Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;";
+            default -> "";
+        };
+        return hasMethod(cn, "tryExtractRenderState", exactDesc) ? null : "";
     }
 
-    private boolean checkParticleCull(String target) {
+    private String checkParticleCull(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.particles", "true"))) {
-            return false;
+            return "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return false;
+            return "no-native-lib";
         }
         ClassNode cn = loadNode(target);
         ClassNode particleNode = loadNode("net.minecraft.client.particle.Particle");
-        return cn != null
-            && particleNode != null
-            && hasMethod(cn, "add", "(Lnet/minecraft/client/particle/Particle;)V")
-            && hasField(particleNode, "x", "D")
-            && hasField(particleNode, "y", "D")
-            && hasField(particleNode, "z", "D");
+        if (cn == null
+            || particleNode == null
+            || !hasMethod(cn, "add", "(Lnet/minecraft/client/particle/Particle;)V")
+            || !hasField(particleNode, "x", "D")
+            || !hasField(particleNode, "y", "D")
+            || !hasField(particleNode, "z", "D")) {
+            return "no-signature";
+        }
+        return null;
     }
 
     private static boolean hasNativeLibConfigured() {
@@ -361,7 +471,9 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         synchronized (ENABLED) {
             return ENABLED.contains("RustEntityOcclusionMixin")
                 || ENABLED.contains("RustBlockEntityOcclusionMixin")
-                || ENABLED.contains("RustBlockEntityOcclusionV2Mixin");
+                || ENABLED.contains("RustBlockEntityOcclusionV2Mixin")
+                || ENABLED.contains("RustBlockEntityOcclusionV3Mixin")
+                || (ENABLED.contains("FastParticleCullMixin") && !isModLoaded("entityculling"));
         }
     }
 
@@ -370,7 +482,15 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
     }
 
     public static String summary() {
-        return ENABLED.size() + " enabled " + ENABLED + ", " + SKIPPED.size() + " skipped " + SKIPPED;
+        StringBuilder sb = new StringBuilder();
+        sb.append(ENABLED.size()).append(" enabled ").append(ENABLED);
+        if (!YIELDED.isEmpty()) {
+            sb.append(" | ").append(YIELDED.size()).append(" yielded ").append(YIELDED);
+        }
+        if (!SKIPPED.isEmpty()) {
+            sb.append(" | ").append(SKIPPED.size()).append(" skipped ").append(SKIPPED);
+        }
+        return sb.toString();
     }
 
     @Override

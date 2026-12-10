@@ -3299,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-boost"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "hex",
  "oxidemc-core",
@@ -3314,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -3339,14 +3339,14 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-native"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "oxidemc-script"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "oxidemc-core",
  "reqwest",
@@ -3361,7 +3361,7 @@ dependencies = [
 
 [[package]]
 name = "oxidemc-ui"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "iced",

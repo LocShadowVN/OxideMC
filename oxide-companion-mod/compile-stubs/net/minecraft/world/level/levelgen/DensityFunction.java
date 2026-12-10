@@ -10,4 +10,10 @@ public interface DensityFunction {
     interface ContextProvider {
         FunctionContext forIndex(int index);
     }
+
+    final class NoiseHolder {
+        public Object noise() {
+            return null;
+        }
+    }
 }

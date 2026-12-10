@@ -399,23 +399,25 @@ fn instance_detail_panel<'a>(
         inst.loader,
         ModLoader::Oxide | ModLoader::Fabric | ModLoader::Quilt
     );
-    let rust_tag: Element<'a, Message> = if supports_rust_loader && req_java >= 22 {
-        pill(
-            i18n.t("Rust FFM Ready (Java 22+)", "Hỗ trợ Mod Rust (Java 22+)"),
-            p.accent_soft,
-            p.accent,
-        )
-    } else if supports_rust_loader {
-        neutral_tag(
-            format!(
-                "{} (Java {req_java} < 22)",
-                i18n.t("JVM Only", "Chỉ tối ưu JVM")
-            ),
-            p,
-        )
-    } else {
-        neutral_tag(format!("Java {req_java}"), p)
-    };
+    let supports_rust_mc = oxidemc_boost::is_companion_supported_mc_version(&inst.mc_version);
+    let rust_tag: Element<'a, Message> =
+        if supports_rust_loader && supports_rust_mc && req_java >= 22 {
+            pill(
+                i18n.t("Rust FFM Ready (ABI v8)", "Mod Rust FFM sẵn sàng (ABI v8)"),
+                p.accent_soft,
+                p.accent,
+            )
+        } else if supports_rust_loader {
+            neutral_tag(
+                format!(
+                    "{} (Java {req_java})",
+                    i18n.t("JVM Boost Only", "Chỉ tối ưu JVM")
+                ),
+                p,
+            )
+        } else {
+            neutral_tag(format!("Java {req_java}"), p)
+        };
 
     let play_btn = if is_this_running {
         button(

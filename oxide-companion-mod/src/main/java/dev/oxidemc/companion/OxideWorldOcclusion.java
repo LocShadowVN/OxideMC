@@ -528,8 +528,8 @@ public final class OxideWorldOcclusion {
             int sweepOffset = 0;
 
             boolean lowCoreCpu = Runtime.getRuntime().availableProcessors() <= 4;
-            long sleepMs = lowCoreCpu ? 140L : 80L;
-            int colsPerTick = lowCoreCpu ? 3 : 5;
+            long sleepMs = lowCoreCpu ? 120L : 70L;
+            int colsPerTick = lowCoreCpu ? 4 : 7;
 
             while (true) {
                 try {
@@ -619,11 +619,11 @@ public final class OxideWorldOcclusion {
                     int pcz = ((int) Math.floor(pz)) >> 4;
                     int minSecY = (int) mhMinSectionY.invokeExact(level);
 
-                    int totalCols = 49;
+                    int totalCols = 81;
                     for (int step = 0; step < colsPerTick; step++) {
                         int idx = (sweepOffset + step) % totalCols;
-                        int dx = (idx % 7) - 3;
-                        int dz = (idx / 7) - 3;
+                        int dx = (idx % 9) - 4;
+                        int dz = (idx / 9) - 4;
                         int cx = pcx + dx;
                         int cz = pcz + dz;
 

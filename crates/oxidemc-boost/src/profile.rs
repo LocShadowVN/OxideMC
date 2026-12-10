@@ -118,10 +118,49 @@ pub fn locate_companion_mod_jar() -> Option<PathBuf> {
     .find(|sys| sys.is_file())
 }
 
+/// Returns `true` when `mc_version` uses modern unobfuscated Mojang mappings (`MC 26.x+` or
+/// `26w*`+ snapshots) supported directly by `oxide-companion.jar`'s Rust FFM Mixins.
+///
+/// Older obfuscated releases (`1.21.x`, `1.20.x`, `1.19.x`, ...) cleanly run JVM-only OxideBoost
+/// without shipping unused Intermediary mapping tables.
+pub fn is_companion_supported_mc_version(mc_version: &str) -> bool {
+    let trimmed = mc_version.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Calendar release format: `26.1`, `26.3`, `26.3.1`, `27.0-rc1`, `26.1-snapshot-1`
+    if let Some((major_str, rest)) = trimmed.split_once('.')
+        && !rest.is_empty()
+        && let Ok(major) = major_str.parse::<u32>()
+    {
+        return major >= 26;
+    }
+    // Weekly snapshot format: `26w14a`, `27w01b`
+    if let Some((year_str, week_rest)) = trimmed.split_once('w')
+        && !week_rest.is_empty()
+        && year_str.len() == 2
+        && let Ok(year) = year_str.parse::<u32>()
+    {
+        return year >= 26;
+    }
+    false
+}
+
 /// Automatically copy or remove `oxide-companion.jar` in a Fabric/Oxide/Quilt instance's `mods/` folder
-/// when running Java 22+ (required for Project Panama FFM API) with OxideBoost enabled.
+/// when running Java 22+ on a supported unobfuscated Minecraft build (`26.x+`) with OxideBoost enabled.
 pub fn sync_companion_mod(
     instance_dir: &Path,
+    loader: ModLoader,
+    java_major: u32,
+    enable: bool,
+) -> Option<String> {
+    sync_companion_mod_for_mc(instance_dir, "26.3", loader, java_major, enable)
+}
+
+/// MC-version-aware companion mod sync (`oxide-companion.jar` only installs on MC 26.x+ & Java 22+).
+pub fn sync_companion_mod_for_mc(
+    instance_dir: &Path,
+    mc_version: &str,
     loader: ModLoader,
     java_major: u32,
     enable: bool,
@@ -132,6 +171,7 @@ pub fn sync_companion_mod(
         loader,
         ModLoader::Oxide | ModLoader::Fabric | ModLoader::Quilt
     );
+    let supported_mc = is_companion_supported_mc_version(mc_version);
 
     // Never follow or overwrite a symlink in mods/
     if let Ok(meta) = std::fs::symlink_metadata(&target)
@@ -140,9 +180,14 @@ pub fn sync_companion_mod(
         return Some("Oxide Companion Mod sync skipped (symlink detected in mods/)".to_string());
     }
 
-    if !enable || !supported_loader || java_major < 22 {
+    if !enable || !supported_loader || !supported_mc || java_major < 22 {
         if target.is_file() {
             let _ = std::fs::remove_file(&target);
+        }
+        if enable && supported_loader && !supported_mc {
+            return Some(format!(
+                "OxideEngine Rust Companion Mod targets unobfuscated MC 26.x+ (MC {mc_version} uses JVM-only OxideBoost)"
+            ));
         }
         if enable && supported_loader && java_major < 22 {
             return Some(format!(
@@ -170,7 +215,7 @@ pub fn sync_companion_mod(
         }
     }
     Some(format!(
-        "Oxide Companion Mod synced for Java {java_major}+ ({})",
+        "Oxide Companion Mod synced for MC {mc_version} / Java {java_major}+ ({})",
         target.display()
     ))
 }
@@ -774,5 +819,21 @@ mod tests {
                 .iter()
                 .any(|a| a.starts_with("-XX:AOTCacheOutput="))
         );
+    }
+
+    #[test]
+    fn companion_mod_targets_modern_unobfuscated_mc_only() {
+        assert!(is_companion_supported_mc_version("26.1"));
+        assert!(is_companion_supported_mc_version("26.3"));
+        assert!(is_companion_supported_mc_version("26.3.1"));
+        assert!(is_companion_supported_mc_version("26.1-snapshot-1"));
+        assert!(is_companion_supported_mc_version("27.0"));
+        assert!(is_companion_supported_mc_version("26w14a"));
+        assert!(!is_companion_supported_mc_version("1.21.11"));
+        assert!(!is_companion_supported_mc_version("1.21.4"));
+        assert!(!is_companion_supported_mc_version("1.20.1"));
+        assert!(!is_companion_supported_mc_version("1.8.9"));
+        assert!(!is_companion_supported_mc_version("25w14a"));
+        assert!(!is_companion_supported_mc_version(""));
     }
 }

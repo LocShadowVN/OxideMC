@@ -77,7 +77,7 @@ public final class OxideNativeRuntime {
     }
 
     /**
-     * Fast (<2 ms) startup self-test verifying every ABI v7 Rust kernel through Java 22+ FFM.
+     * Fast (<2 ms) startup self-test verifying every ABI v8 Rust kernel through Java 22+ FFM.
      */
     public synchronized String runStartupSelfTest() throws Throwable {
         long t0 = System.nanoTime();
@@ -222,16 +222,20 @@ public final class OxideNativeRuntime {
             if (!bridge.computeHeightmapFromBitstorage(bsWords, 5, palFlags, palFlags.length, heights)) {
                 throw new IllegalStateException("ABI v6 computeHeightmapFromBitstorage self-test failed");
             }
+            byte[] multiHeights = new byte[512];
+            if (!bridge.computeMultiHeightmapFromBitstorage(bsWords, 5, palFlags, palFlags.length, 2, multiHeights)) {
+                throw new IllegalStateException("ABI v8 computeMultiHeightmapFromBitstorage self-test failed");
+            }
         }
 
-        // 4d. ABI v7 DataLayer SIMD Lighting + Simplex 3D + Trilinear Cell + Rust Zlib self-test
+        // 4d. ABI v8 DataLayer SIMD Lighting + Uniform Compaction + Simplex 3D + Trilinear Cell + Rust Zlib
         {
             byte[] light = new byte[2048];
-            if (!bridge.dataLayerIsEmpty(light)) {
-                throw new IllegalStateException("ABI v7 dataLayerIsEmpty expected true");
+            if (!bridge.dataLayerIsEmpty(light) || bridge.dataLayerUniformNibble(light) != 0) {
+                throw new IllegalStateException("ABI v8 dataLayerIsEmpty/uniform expected 0");
             }
-            if (!bridge.dataLayerFill(light, 15) || bridge.dataLayerIsEmpty(light)) {
-                throw new IllegalStateException("ABI v7 dataLayerFill self-test failed");
+            if (!bridge.dataLayerFill(light, 15) || bridge.dataLayerIsEmpty(light) || bridge.dataLayerUniformNibble(light) != 15) {
+                throw new IllegalStateException("ABI v8 dataLayerFill/uniform self-test failed");
             }
             byte[] zComp = new byte[4096];
             byte[] zOut = new byte[2048];

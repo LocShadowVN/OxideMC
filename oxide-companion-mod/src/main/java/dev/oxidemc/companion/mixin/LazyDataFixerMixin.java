@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * (works on all unobfuscated DFU builds from MC 1.19.4 through 26.x+).
  * Legacy worlds still upgrade safely on-demand; saves 3–12s boot time and ~150–250 MB RAM.
  */
-@Mixin(targets = "com.mojang.datafixers.DataFixerBuilder$Result", remap = false)
+@Mixin(targets = "com.mojang.datafixers.DataFixerBuilder$Result", priority = 1200, remap = false)
 public abstract class LazyDataFixerMixin {
     @Inject(
         method = "optimize(Ljava/util/Set;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;",

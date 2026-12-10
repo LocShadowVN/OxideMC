@@ -7,7 +7,7 @@ use iced::{Element, Length, Subscription, Task, Theme};
 use oxidemc_boost::{
     BoostPreset, HardwareProfile, OxideStackReport, apply_plan_to_launch_spec,
     build_runtime_plan_with_options, install_oxide_fps_stack, invalidate_aot_cache,
-    locate_companion_mod_jar, locate_native_bridge_lib, sync_companion_mod,
+    locate_companion_mod_jar, locate_native_bridge_lib, sync_companion_mod_for_mc,
 };
 use oxidemc_core::auth::{
     Account, AccountStore, DeviceCodeResponse, DevicePollStatus, poll_microsoft_device_flow,
@@ -1826,11 +1826,26 @@ impl OxideApp {
                 match res {
                     Ok((inst, rep)) => {
                         self.reload_instances();
+                        let rust_swap = if rep.replaced_by_rust.is_empty() {
+                            String::new()
+                        } else if vi {
+                            format!(
+                                " · Đã tắt {} mod Java trùng ({}) để nhân Rust OxideEngine chạy trực tiếp.",
+                                rep.replaced_by_rust.len(),
+                                rep.replaced_by_rust.join(", ")
+                            )
+                        } else {
+                            format!(
+                                " · Disabled {} superseded Java mod(s) ({}) so OxideEngine Rust takes over directly.",
+                                rep.replaced_by_rust.len(),
+                                rep.replaced_by_rust.join(", ")
+                            )
+                        };
                         self.set_banner(
                             StatusKind::Success,
                             if vi {
                                 format!(
-                                    "OxideBoost hoàn tất cho '{}': đã cài {} mod, ghi {} config phần cứng ({} mod chưa có bản MC {}).",
+                                    "OxideBoost hoàn tất cho '{}': đã cài {} mod, ghi {} config phần cứng ({} mod chưa có bản MC {}).{rust_swap}",
                                     inst.name,
                                     rep.installed.len(),
                                     rep.configs_written.len(),
@@ -1839,7 +1854,7 @@ impl OxideApp {
                                 )
                             } else {
                                 format!(
-                                    "OxideBoost finished for '{}': installed {} mods, wrote {} hardware configs ({} not yet available for MC {}).",
+                                    "OxideBoost finished for '{}': installed {} mods, wrote {} hardware configs ({} not yet available for MC {}).{rust_swap}",
                                     inst.name,
                                     rep.installed.len(),
                                     rep.configs_written.len(),
@@ -2150,8 +2165,9 @@ impl OxideApp {
                         // 3b. Apply OxideBoost Hardware-Aware FPS Runtime & Companion Mod sync
                         let boost_active =
                             fresh_inst.oxide_boost || fresh_inst.loader == ModLoader::Oxide;
-                        if let Some(note) = sync_companion_mod(
+                        if let Some(note) = sync_companion_mod_for_mc(
                             &spec.working_dir,
+                            &fresh_inst.mc_version,
                             fresh_inst.loader,
                             spec.java_major,
                             boost_active && config.auto_sync_companion_mod,

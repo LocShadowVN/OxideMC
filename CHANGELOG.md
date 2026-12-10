@@ -2,6 +2,24 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.11.0] — 2026-12-10
+
+### Active-First Rust Engine Overhaul (ABI v8 — 52 FFI Symbols & 20 Self-Verifying Mixins)
+- **Eliminated Unnecessary Yielding to Redundant Java Mods**:
+  - Removed `entityculling` and `modernfix` from `OXIDE_ULTRA_FPS_MODS` on supported MC 26.x+ builds (`oxidemc-boost::engine`), and automatically disable legacy `entityculling*.jar` / `lazydfu*.jar` when clicking **Optimize FPS** so OxideEngine's native Rust 3D DDA Occlusion and LazyDFU run directly instead of surrendering to Java mods.
+  - Upgraded `RustBiomeVoronoiMixin` and `LazyDataFixerMixin` to Mixin `priority = 1200` so Rust Voronoi biome zoom runs natively atop Lithium and LazyDFU runs cleanly without silently yielding.
+  - Upgraded `OxideMixinPlugin` telemetry to categorize `enabled`, `yielded (mod)`, and `skipped (reason)` clearly while suppressing non-matching alternate-version overloads from cluttering Console output.
+  - Scoped `oxide-companion.jar` sync strictly to modern unobfuscated Minecraft (`26.x+` / `26w*`+ on Java 22+ via `is_companion_supported_mc_version`), keeping legacy MC versions cleanly on JVM-only OxideBoost.
+- **Fixed Broken Mixins & Concurrency Race Conditions**:
+  - **Fixed `RustDataLayerMixin` (Real SIMD Chunk Lighting & Automatic Heap Compaction)**: Replaced the broken `packFilled(I)[B` check with live `DataLayer.getData()` Rust SIMD fill (`oxidemc_datalayer_fill`) and `DataLayer.copy()` ~15 ns uniform detection (`oxidemc_datalayer_uniform_nibble`), automatically collapsing dead uniform 2 KiB lighting arrays back into zero-allocation `new DataLayer(nibble)`!
+  - **Fixed `OxideCompanionMod.ensureInitialized()` Race Condition**: Published `fastHandlesReady` and `runtime` before setting `initAttempted = true` inside `finally`, preventing early worldgen threads from locking into permanent `-1L` Java fallback.
+  - **Added 5-Argument MC 26.x `BlockEntityRenderDispatcher` Support (`RustBlockEntityOcclusionV3Mixin`)**: Covers 3-arg, 4-arg, and 5-arg `tryExtractRenderState(..., boolean, Frustum)` overloads + expanded Rust 3D DDA chunk scanner from `7×7` to `9×9` columns (`<0.04%` CPU).
+- **Deep New Active Rust Mixins & Live Java↔Rust FFM CI Test**:
+  - **`RustHeightmapMixin` + `OxideHeightmapBridge` (`oxidemc_compute_multi_heightmap_from_bitstorage`)**: Single-pass top-down Rust BitStorage priming for up to 8 `Heightmap` types simultaneously in `Heightmap.primeHeightmaps`, replacing up to 98,304 Java block/predicate calls per chunk with ~1.1 µs section scans and early exit.
+  - **`RustDensityNoiseBatchMixin` (`oxidemc_normal_noise_sample_batch`)**: Evaluates `DensityFunctions$Noise.fillArray` in a single zero-copy `critical(true)` Rust batch call instead of 128–512 separate crossings.
+  - Lowered `PerlinSimplexNoise` compilation threshold to 2+ octaves so End/climate simplex runs in Rust.
+  - Added `oxide-companion-mod/test/OxideBridgeIntegrationTest.java` (`build.sh --test <lib>`) wired into GitHub Actions CI to verify live Java 22+ FFM ↔ Rust ABI v8 bit-exactness on every push.
+
 ## [0.10.0] — 2026-12-10
 
 ### Deep Rust-in-Minecraft Engine (ABI v7 — 50 FFI Symbols & 17 Self-Verifying Mixins)

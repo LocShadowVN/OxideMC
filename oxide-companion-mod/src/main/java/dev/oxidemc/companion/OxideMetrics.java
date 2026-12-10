@@ -23,7 +23,9 @@ public final class OxideMetrics {
 
     private static final LongAdder BITSTORAGE_UNPACKS = new LongAdder();
     private static final LongAdder SECTION_SCANS = new LongAdder();
+    private static final LongAdder HEIGHTMAPS_PRIMED = new LongAdder();
     private static final LongAdder LIGHT_OPS = new LongAdder();
+    private static final LongAdder LIGHT_COMPACTED = new LongAdder();
     private static final LongAdder PERLIN_SAMPLES = new LongAdder();
     private static final LongAdder NORMAL_NOISE_SAMPLES = new LongAdder();
     private static final LongAdder BLENDED_NOISE_SAMPLES = new LongAdder();
@@ -50,8 +52,16 @@ public final class OxideMetrics {
         SECTION_SCANS.increment();
     }
 
+    public static void incHeightmapPrimed() {
+        HEIGHTMAPS_PRIMED.increment();
+    }
+
     public static void incLightOp() {
         LIGHT_OPS.increment();
+    }
+
+    public static void incLightCompacted() {
+        LIGHT_COMPACTED.increment();
     }
 
     /**
@@ -80,6 +90,12 @@ public final class OxideMetrics {
         if ((++c[IDX_NORMAL] & BATCH_MASK) == 0) {
             NORMAL_NOISE_SAMPLES.add(256L);
             c[IDX_NORMAL] = 0;
+        }
+    }
+
+    public static void addNormalNoise(int n) {
+        if (n > 0) {
+            NORMAL_NOISE_SAMPLES.add(n);
         }
     }
 
@@ -145,12 +161,14 @@ public final class OxideMetrics {
             ? "Rust ABI v" + OxideNativeBridge.EXPECTED_ABI_VERSION
             : "Passive";
         String dfu = dfuSkipped ? " • LazyDFU" : "";
-        return "\u00a7aOxideEngine v0.10.0 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + ")";
+        return "\u00a7aOxideEngine v0.11.0 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + ")";
     }
 
     public static String hudDetails() {
         long chunks = BITSTORAGE_UNPACKS.sum() + SECTION_SCANS.sum();
+        long hmaps = HEIGHTMAPS_PRIMED.sum();
         long light = LIGHT_OPS.sum();
+        long lightComp = LIGHT_COMPACTED.sum();
         long noise = PERLIN_SAMPLES.sum() + NORMAL_NOISE_SAMPLES.sum()
             + BLENDED_NOISE_SAMPLES.sum() + SIMPLEX_NOISE_SAMPLES.sum();
         long biomes = VORONOI_BIOMES.sum();
@@ -158,10 +176,16 @@ public final class OxideMetrics {
         long culled = ENTITIES_CULLED.sum() + BLOCK_ENTITIES_CULLED.sum();
         int threads = THREADS_TUNED.get();
 
-        StringBuilder sb = new StringBuilder(140);
+        StringBuilder sb = new StringBuilder(160);
         sb.append("\u00a7bRust Ops: \u00a7fChunks ").append(formatCompact(chunks));
+        if (hmaps > 0L) {
+            sb.append(" • HMap ").append(formatCompact(hmaps));
+        }
         if (light > 0L) {
             sb.append(" • Light ").append(formatCompact(light));
+            if (lightComp > 0L) {
+                sb.append("(-").append(formatCompact(lightComp)).append(")");
+            }
         }
         sb.append(" • Noise ").append(formatCompact(noise));
         if (biomes > 0L) {
@@ -182,10 +206,12 @@ public final class OxideMetrics {
             + BLENDED_NOISE_SAMPLES.sum() + SIMPLEX_NOISE_SAMPLES.sum();
         return String.format(
             Locale.ROOT,
-            "Chunks=%s (Scans=%s, Light=%s), Noise=%s (Perlin=%s, Normal=%s, Blended40=%s, Simplex=%s), Biomes=%s, ParticlesCulled=%s, Occluded=%s, ThreadsTuned=%d, LazyDFU=%s",
+            "Chunks=%s (Scans=%s, HMaps=%s, Light=%s, LightCompacted=%s), Noise=%s (Perlin=%s, Normal=%s, Blended40=%s, Simplex=%s), Biomes=%s, ParticlesCulled=%s, Occluded=%s, ThreadsTuned=%d, LazyDFU=%s",
             formatCompact(BITSTORAGE_UNPACKS.sum()),
             formatCompact(SECTION_SCANS.sum()),
+            formatCompact(HEIGHTMAPS_PRIMED.sum()),
             formatCompact(LIGHT_OPS.sum()),
+            formatCompact(LIGHT_COMPACTED.sum()),
             formatCompact(totalNoise),
             formatCompact(PERLIN_SAMPLES.sum()),
             formatCompact(NORMAL_NOISE_SAMPLES.sum()),

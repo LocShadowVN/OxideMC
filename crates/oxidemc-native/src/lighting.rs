@@ -21,6 +21,32 @@ pub fn datalayer_is_empty(data: &[u8]) -> bool {
     remainder.iter().all(|&b| b == 0)
 }
 
+/// Fast check whether every 4-bit nibble in `data` has the exact same value (`0..=15`).
+///
+/// Returns `0..=15` when uniform (allowing `DataLayer.copy()` to collapse dead 2 KiB arrays back
+/// into zero-allocation uniform light layers), or `-1` when mixed or empty (~15 ns SIMD scan).
+#[inline]
+pub fn datalayer_uniform_nibble(data: &[u8]) -> i32 {
+    let Some(&first) = data.first() else {
+        return -1;
+    };
+    let lo = first & 0x0F;
+    if lo != (first >> 4) {
+        return -1;
+    }
+    let expected = u64::from_ne_bytes([first; 8]);
+    let (chunks, remainder) = data.as_chunks::<8>();
+    for chunk in chunks {
+        if u64::from_ne_bytes(*chunk) != expected {
+            return -1;
+        }
+    }
+    if remainder.iter().any(|&b| b != first) {
+        return -1;
+    }
+    i32::from(lo)
+}
+
 /// Fill an entire 4-bit `DataLayer` with a uniform light level (`0..=15`).
 #[inline]
 pub fn datalayer_fill(data: &mut [u8], nibble: u8) {
@@ -59,12 +85,15 @@ mod tests {
     fn datalayer_empty_fill_copy_and_unpack_work() {
         let mut buf = [0u8; DATA_LAYER_BYTES];
         assert!(datalayer_is_empty(&buf));
+        assert_eq!(datalayer_uniform_nibble(&buf), 0);
 
         buf[1337] = 0x0F;
         assert!(!datalayer_is_empty(&buf));
+        assert_eq!(datalayer_uniform_nibble(&buf), -1);
 
         datalayer_fill(&mut buf, 12);
         assert!(!datalayer_is_empty(&buf));
+        assert_eq!(datalayer_uniform_nibble(&buf), 12);
         assert!(buf.iter().all(|&b| b == 0xCC));
 
         let mut dst = [0u8; DATA_LAYER_BYTES];

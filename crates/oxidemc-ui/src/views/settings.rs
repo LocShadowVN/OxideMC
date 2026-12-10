@@ -472,8 +472,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             .align_y(Alignment::Center),
             text(match app.active_boost_preset() {
                 BoostPreset::UltraFps => i18n.t(
-                    "Best for mid/high-end PCs: high-throughput G1GC + Rust ABI v7 kernels for maximum peak FPS.",
-                    "Phù hợp máy tầm trung/mạnh: G1GC thông lượng cao + nhân Rust ABI v7 cho FPS đỉnh cao nhất."
+                    "Best for mid/high-end PCs: high-throughput G1GC + Rust ABI v8 kernels for maximum peak FPS.",
+                    "Phù hợp máy tầm trung/mạnh: G1GC thông lượng cao + nhân Rust ABI v8 cho FPS đỉnh cao nhất."
                 ),
                 BoostPreset::PotatoPc => i18n.t(
                     "Best for dual-core CPUs, Intel HD iGPUs, or <=8 GB RAM: minimizes GPU fillrate & thread contention.",
@@ -493,8 +493,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             .wrapping(text::Wrapping::WordOrGlyph),
             toggler(app.config.auto_sync_companion_mod)
                 .label(i18n.t(
-                    "Auto-sync OxideEngine Rust Mod (Java 22+ FFM + C2 FastHandles + 17 Mixins + F3 HUD)",
-                    "Tự đồng bộ Mod Rust OxideEngine (Java 22+ FFM + C2 FastHandles + 17 Mixin + HUD F3)"
+                    "Auto-sync OxideEngine Rust Mod (MC 26.x+ / Java 22+ FFM + 20 Active Mixins + F3 HUD)",
+                    "Tự đồng bộ Mod Rust OxideEngine (MC 26.x+ / Java 22+ FFM + 20 Mixin Rust + HUD F3)"
                 ))
                 .on_toggle(Message::AutoSyncCompanionToggled),
             container(
@@ -549,8 +549,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                             .color(p.text_muted)
                             .wrapping(text::Wrapping::WordOrGlyph),
                             text(i18n.t(
-                                "Note: The Rust native mod uses Java 22+ Foreign Function & Memory (FFM) API and only activates on Minecraft instances running Java 22 or newer (e.g. MC 26.x on Java 25, or 1.20.5–1.21.x launched with Java 22+).",
-                                "Lưu ý: Mod Rust sử dụng Project Panama FFM API nên chỉ hoạt động với các phiên bản Minecraft chạy từ Java 22 trở lên (VD: MC 26.x mặc định Java 25, hoặc 1.20.5–1.21.x khi chọn Java 22+). Các bản cũ hơn tự động dùng tối ưu JVM."
+                                "Note: OxideEngine Rust Mixins target modern unobfuscated Minecraft (26.x+ on Java 22+) where all Rust hooks run natively without yielding to redundant Java mods. Legacy MC versions cleanly use JVM-only OxideBoost.",
+                                "Lưu ý: Mod Rust OxideEngine tập trung cho Minecraft mới không mã hóa (26.x+ chạy Java 22+), tự động chạy trực tiếp các nhân Rust không nhường mod Java trùng. Các bản MC cũ tự động dùng tối ưu JVM."
                             ))
                             .size(11)
                             .color(p.text_muted)

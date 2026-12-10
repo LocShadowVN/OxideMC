@@ -8,7 +8,10 @@ use crate::compression::{zlib_compress, zlib_decompress};
 use crate::frustum::Frustum;
 use crate::greedy_mesh::{GreedyQuad, SECTION_VOLUME, greedy_mesh_section_into};
 use crate::handles::HandleTable;
-use crate::lighting::{datalayer_copy, datalayer_fill, datalayer_is_empty, datalayer_unpack_4096};
+use crate::lighting::{
+    datalayer_copy, datalayer_fill, datalayer_is_empty, datalayer_uniform_nibble,
+    datalayer_unpack_4096,
+};
 use crate::morton::morton3d_encode;
 use crate::noise::{
     CompiledBlendedNoise, CompiledPerlinNoise, CompiledPerlinSimplexNoise, CompiledSimplexNoise,
@@ -16,8 +19,9 @@ use crate::noise::{
 };
 use crate::occlusion::{global_world_grid, is_ray_occluded};
 use crate::palette::{
-    compute_heightmap_from_bitstorage, count_section_blocks_from_bitstorage, pack_bitstorage_u32,
-    pack_palette_indices, unpack_bitstorage_u32, unpack_palette_indices,
+    compute_heightmap_from_bitstorage, compute_multi_heightmaps_from_bitstorage,
+    count_section_blocks_from_bitstorage, pack_bitstorage_u32, pack_palette_indices,
+    unpack_bitstorage_u32, unpack_palette_indices,
 };
 use crate::physics::{aabb_intersect_batch, distance_sq_filter_batch};
 use std::slice;
@@ -1271,13 +1275,63 @@ pub unsafe extern "C" fn oxidemc_distance_sq_filter_batch(
     distance_sq_filter_batch(cx, cy, cz, max_dist_sq, sx, sy, sz, mask)
 }
 
+/// SIMD check whether a 4-bit chunk lighting `DataLayer` (`byte[2048]`) has a single uniform nibble.
+/// Returns `0..=15` when uniform, or `-1` when mixed or invalid (ABI v8+).
+///
+/// # Safety
+/// `data` must point to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_datalayer_uniform_nibble(data: *const u8, len: usize) -> i32 {
+    if !valid_ptr_ro(data) || len == 0 || len > 65_536 {
+        return -1;
+    }
+    let slice = unsafe { slice::from_raw_parts(data, len) };
+    datalayer_uniform_nibble(slice)
+}
+
+/// Single-pass multi-heightmap BitStorage scan (1..=8 heightmaps simultaneously, ABI v8+).
+/// Writes `map_count * 256` bytes into `out_heights_flat`. Returns `1` on success, `0` on invalid input.
+///
+/// # Safety
+/// `words` must hold `word_len` `u64`s, `palette_bitmasks` `palette_len` `u8`s, and
+/// `out_heights_flat` at least `map_count * 256` writable `u8`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxidemc_compute_multi_heightmap_from_bitstorage(
+    words: *const u64,
+    word_len: usize,
+    bits: u32,
+    palette_bitmasks: *const u8,
+    palette_len: usize,
+    map_count: usize,
+    out_heights_flat: *mut u8,
+) -> u8 {
+    if !valid_ptr_ro(words)
+        || !valid_ptr_ro(palette_bitmasks)
+        || !valid_ptr_rw(out_heights_flat)
+        || word_len == 0
+        || word_len > 4096
+        || palette_len == 0
+        || palette_len > 4096
+        || map_count == 0
+        || map_count > 8
+    {
+        return 0;
+    }
+    let w = unsafe { slice::from_raw_parts(words, word_len) };
+    let masks = unsafe { slice::from_raw_parts(palette_bitmasks, palette_len) };
+    let out = unsafe { slice::from_raw_parts_mut(out_heights_flat, map_count * 256) };
+    u8::from(compute_multi_heightmaps_from_bitstorage(
+        w, bits, masks, map_count, out,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn ffi_handles_reject_forged_and_double_free_safely() {
-        assert_eq!(oxidemc_abi_version(), 7);
+        assert_eq!(oxidemc_abi_version(), 8);
         unsafe {
             assert_eq!(oxidemc_perlin_sample(0xDEAD_BEEF_1234, 1.0, 2.0, 3.0), 0.0);
             assert_eq!(oxidemc_blended_noise_sample(0xCAFE_BABE, 1, 64, 1), 0.0);
@@ -1300,10 +1354,24 @@ mod tests {
         unsafe {
             assert_eq!(oxidemc_datalayer_is_empty(layer.as_ptr(), layer.len()), 1);
             assert_eq!(
+                oxidemc_datalayer_uniform_nibble(layer.as_ptr(), layer.len()),
+                0
+            );
+            assert_eq!(
                 oxidemc_datalayer_fill(layer.as_mut_ptr(), layer.len(), 15),
                 1
             );
             assert_eq!(oxidemc_datalayer_is_empty(layer.as_ptr(), layer.len()), 0);
+            assert_eq!(
+                oxidemc_datalayer_uniform_nibble(layer.as_ptr(), layer.len()),
+                15
+            );
+            layer[17] = 0xF0;
+            assert_eq!(
+                oxidemc_datalayer_uniform_nibble(layer.as_ptr(), layer.len()),
+                -1
+            );
+            layer[17] = 0xFF;
             let mut layer_copy = [0u8; 2048];
             assert_eq!(
                 oxidemc_datalayer_copy(layer.as_ptr(), layer_copy.as_mut_ptr(), 2048),

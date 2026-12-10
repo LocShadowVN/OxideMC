@@ -16,9 +16,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Bit-exact Rust Voronoi biome zoom for `BiomeManager.getBiome(BlockPos)` via C2 constant-folded
- * `OxideFastHandles` (`Linker.Option.critical(false)`), yielding automatically to Lithium if loaded.
+ * `OxideFastHandles` (`Linker.Option.critical(false)`). Priority 1200 weaves cleanly atop Lithium.
  */
-@Mixin(targets = "net.minecraft.world.level.biome.BiomeManager", remap = false)
+@Mixin(targets = "net.minecraft.world.level.biome.BiomeManager", priority = 1200, remap = false)
 public abstract class RustBiomeVoronoiMixin {
     @Shadow
     @Final
@@ -35,8 +35,14 @@ public abstract class RustBiomeVoronoiMixin {
         require = 0
     )
     private void oxide$rustVoronoiBiome(BlockPos pos, CallbackInfoReturnable<Holder<Biome>> cir) {
-        if (pos == null || !OxideCompanionMod.isFastReady()) {
+        if (pos == null) {
             return;
+        }
+        if (!OxideCompanionMod.isFastReady()) {
+            OxideCompanionMod.bridgeOrInit();
+            if (!OxideCompanionMod.isFastReady()) {
+                return;
+            }
         }
         try {
             int bx = pos.getX();

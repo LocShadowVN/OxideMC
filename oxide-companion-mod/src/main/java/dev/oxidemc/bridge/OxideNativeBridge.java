@@ -5,14 +5,15 @@ import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 
 /**
- * Java 22+ Project Panama FFM bridge for `liboxidemc_native` (ABI v7).
+ * Java 22+ Project Panama FFM bridge for `liboxidemc_native` (ABI v8).
  *
  * Uses `Linker.Option.critical(true)` for zero-copy heap-array SIMD kernels (SimpleBitStorage unpack/pack,
- * direct bitstorage occlusion/block-count/heightmap scans, 4-bit DataLayer lighting, batch noise/voronoi/AABB,
- * Zlib chunk codec, ImprovedNoise) and `Linker.Option.critical(false)` for lock-free zero-allocation leaf math.
+ * direct bitstorage occlusion/block-count/multi-heightmap scans, 4-bit DataLayer lighting compaction,
+ * batch noise/voronoi/AABB, Zlib chunk codec, ImprovedNoise) and `Linker.Option.critical(false)` for
+ * lock-free zero-allocation leaf math.
  */
 public final class OxideNativeBridge {
-    public static final int EXPECTED_ABI_VERSION = 7;
+    public static final int EXPECTED_ABI_VERSION = 8;
     public static final int SECTION_VOLUME = 4096;
     public static final int QUAD_BYTE_SIZE = 8;
 
@@ -77,6 +78,9 @@ public final class OxideNativeBridge {
     private final MethodHandle zlibDecompress;
     private final MethodHandle aabbIntersectBatch;
     private final MethodHandle distanceSqFilterBatch;
+    // ABI v8 DataLayer uniform compaction & single-pass multi-heightmap BitStorage scan
+    private final MethodHandle dataLayerUniformNibble;
+    private final MethodHandle computeMultiHeightmapFromBitstorage;
 
     public OxideNativeBridge(Path libraryPath) {
         this.lookup = SymbolLookup.libraryLookup(libraryPath, Arena.global());
@@ -589,6 +593,23 @@ public final class OxideNativeBridge {
             ),
             CRITICAL_HEAP
         );
+
+        // ABI v8 DataLayer uniform compaction & single-pass multi-heightmap scan
+        this.dataLayerUniformNibble = LINKER.downcallHandle(
+            lookup.find("oxidemc_datalayer_uniform_nibble").orElseThrow(),
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG),
+            CRITICAL_HEAP
+        );
+        this.computeMultiHeightmapFromBitstorage = LINKER.downcallHandle(
+            lookup.find("oxidemc_compute_multi_heightmap_from_bitstorage").orElseThrow(),
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_BYTE,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+                ValueLayout.ADDRESS
+            ),
+            CRITICAL_HEAP
+        );
     }
 
     public static SymbolLookup activeLookup() {
@@ -1019,5 +1040,19 @@ public final class OxideNativeBridge {
             MemorySegment.ofArray(xs), MemorySegment.ofArray(ys), MemorySegment.ofArray(zs),
             (long) count, MemorySegment.ofArray(outMask)
         );
+    }
+
+    public int dataLayerUniformNibble(byte[] data) throws Throwable {
+        return (int) dataLayerUniformNibble.invokeExact(MemorySegment.ofArray(data), (long) data.length);
+    }
+
+    public boolean computeMultiHeightmapFromBitstorage(
+        long[] words, int bits, byte[] paletteBitmasks, int paletteLen, int mapCount, byte[] outHeightsFlat
+    ) throws Throwable {
+        return ((byte) computeMultiHeightmapFromBitstorage.invokeExact(
+            MemorySegment.ofArray(words), (long) words.length, bits,
+            MemorySegment.ofArray(paletteBitmasks), (long) paletteLen, (long) mapCount,
+            MemorySegment.ofArray(outHeightsFlat)
+        )) != 0;
     }
 }
