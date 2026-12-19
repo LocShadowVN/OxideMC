@@ -32,10 +32,21 @@ pub const TRUSTED_UPDATER_HOSTS: &[&str] = &[
     "release-assets.githubusercontent.com",
 ];
 
+/// Trusted HTTPS hosts for CurseForge API file/modpack downloads.
+pub const TRUSTED_CURSEFORGE_HOSTS: &[&str] = &[
+    "edge.forgecdn.net",
+    "mediafilez.forgecdn.net",
+    "media.forgecdn.net",
+    "cdn.modrinth.com",
+];
+
 /// Trusted HTTPS hosts for cached mod icons & player skin head avatars.
 pub const TRUSTED_IMAGE_HOSTS: &[&str] = &[
     "cdn.modrinth.com",
     "cdn-raw.modrinth.com",
+    "media.forgecdn.net",
+    "mediafilez.forgecdn.net",
+    "edge.forgecdn.net",
     "mc-heads.net",
     "crafatar.com",
     "minotar.net",
@@ -363,11 +374,12 @@ pub fn redact_sensitive_text(input: &str) -> String {
         }
     }
 
-    // Redact JSON token fields (`"access_token":"..."`, `"refresh_token":"..."`, `"accessToken":"..."`)
+    // Redact JSON token fields (`"access_token":"..."`, `"refresh_token":"..."`, `"accessToken":"..."`, `"curseforge_api_key":"..."`)
     for key in [
         "\"access_token\":\"",
         "\"refresh_token\":\"",
         "\"accessToken\":\"",
+        "\"curseforge_api_key\":\"",
     ] {
         search_from = 0;
         while let Some(rel) = out[search_from..].find(key) {

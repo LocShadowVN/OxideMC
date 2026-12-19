@@ -45,7 +45,11 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             MonoIcon::Instances,
             i18n.t("Instances", "Instances"),
         ),
-        (NavTab::Modrinth, MonoIcon::Modrinth, "Modrinth"),
+        (
+            NavTab::Modrinth,
+            MonoIcon::Modrinth,
+            i18n.t("Discover", "Kho Mod"),
+        ),
         (NavTab::Automation, MonoIcon::Automation, "Automation"),
         (
             NavTab::Accounts,

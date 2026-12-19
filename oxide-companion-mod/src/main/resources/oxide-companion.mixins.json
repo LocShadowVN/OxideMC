@@ -14,6 +14,7 @@
     "RustPerlinNoiseExMixin",
     "RustNormalNoiseMixin",
     "RustDensityNoiseBatchMixin",
+    "RustShiftedNoiseBatchMixin",
     "RustBlendedNoiseMixin",
     "RustPerlinSimplexNoiseMixin",
     "RustSimplexNoiseMixin",

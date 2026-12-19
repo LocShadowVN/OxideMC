@@ -15,6 +15,12 @@ use oxidemc_core::auth::{
 };
 use oxidemc_core::config::{Language, LauncherConfig, ThemeMode};
 use oxidemc_core::crash::{CrashDiagnosis, analyze_crash_report_file, analyze_logs_localized};
+use oxidemc_core::curseforge::{
+    CfModpackImportReport, ModpackArchiveKind, detect_modpack_archive_kind,
+    install_curseforge_zip_from_file, install_mod_with_deps as cf_install_mod_with_deps,
+    install_modpack_from_project as cf_install_modpack_from_project,
+    resolve_api_key as cf_resolve_api_key, search_projects as cf_search_projects,
+};
 use oxidemc_core::download::{DownloadProgress, fetch_cached_image_bytes};
 use oxidemc_core::instance::{
     BackupArchive, ContentKind, InstalledFile, Instance, InstanceManager, ModLoader, WorldInfo,
@@ -57,6 +63,23 @@ pub enum NavTab {
     Accounts,
     Console,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentSource {
+    Modrinth,
+    CurseForge,
+}
+
+impl ContentSource {
+    pub const ALL: &'static [ContentSource] = &[ContentSource::Modrinth, ContentSource::CurseForge];
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            ContentSource::Modrinth => "Modrinth",
+            ContentSource::CurseForge => "CurseForge",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,7 +274,9 @@ pub enum Message {
         elapsed_secs: u64,
     },
 
-    // Modrinth browser
+    // Content browser (Modrinth & CurseForge)
+    ContentSourceChanged(ContentSource),
+    CurseForgeApiKeyChanged(String),
     ModrinthTypeChanged(ProjectType),
     ModrinthQueryChanged(String),
     ModrinthSortChanged(SortOrder),
@@ -277,6 +302,10 @@ pub enum Message {
     ModrinthModpackFinished {
         project_id: String,
         result: Result<Instance, String>,
+    },
+    CurseForgeModpackFinished {
+        project_id: String,
+        result: Result<CfModpackImportReport, String>,
     },
 
     // Automation & Rhai scripts
@@ -413,7 +442,8 @@ pub struct OxideApp {
     pub edit_inst_max_ram: u32,
     pub edit_inst_jvm_args: String,
 
-    // Modrinth browser
+    // Content browser (Modrinth + CurseForge)
+    pub content_source: ContentSource,
     pub modrinth_type: ProjectType,
     pub modrinth_query: String,
     pub modrinth_sort: SortOrder,
@@ -575,6 +605,7 @@ impl OxideApp {
             edit_inst_max_ram: 4096,
             edit_inst_jvm_args: String::new(),
 
+            content_source: ContentSource::Modrinth,
             modrinth_type: ProjectType::Mod,
             modrinth_query: String::new(),
             modrinth_sort: SortOrder::Downloads,
@@ -798,17 +829,24 @@ impl OxideApp {
             self.set_banner(
                 StatusKind::Error,
                 if vi {
-                    format!("Không tìm thấy tệp .mrpack: {}", path.display())
+                    format!("Không tìm thấy tệp Modpack: {}", path.display())
                 } else {
                     format!("Modpack file not found: {}", path.display())
                 },
             );
             return Task::none();
         }
+        let archive_kind = match detect_modpack_archive_kind(&path) {
+            Ok(k) => k,
+            Err(e) => {
+                self.set_banner(StatusKind::Error, e.to_string());
+                return Task::none();
+            }
+        };
         let label = path
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("modpack.mrpack")
+            .unwrap_or("modpack")
             .to_string();
         self.installing_projects.insert(label.clone());
         self.set_banner(
@@ -823,25 +861,48 @@ impl OxideApp {
         let paths = self.ctx.paths.clone();
         let concurrency = self.config.download_concurrency;
         let progress_tx = self.progress_tx.clone();
-        Task::perform(
-            async move {
-                let res = install_mrpack_from_file(
-                    &http,
-                    &paths,
-                    &path,
-                    None,
-                    concurrency,
-                    Some(progress_tx),
-                )
-                .await
-                .map_err(|e| e.to_string());
-                Message::ModrinthModpackFinished {
-                    project_id: label,
-                    result: res,
-                }
-            },
-            |m| m,
-        )
+        let cf_key = self.config.curseforge_api_key.clone();
+        match archive_kind {
+            ModpackArchiveKind::ModrinthMrpack => Task::perform(
+                async move {
+                    let res = install_mrpack_from_file(
+                        &http,
+                        &paths,
+                        &path,
+                        None,
+                        concurrency,
+                        Some(progress_tx),
+                    )
+                    .await
+                    .map_err(|e| e.to_string());
+                    Message::ModrinthModpackFinished {
+                        project_id: label,
+                        result: res,
+                    }
+                },
+                |m| m,
+            ),
+            ModpackArchiveKind::CurseForgeZip => Task::perform(
+                async move {
+                    let res = install_curseforge_zip_from_file(
+                        &http,
+                        Some(cf_key.as_str()),
+                        &paths,
+                        &path,
+                        None,
+                        concurrency,
+                        Some(progress_tx),
+                    )
+                    .await
+                    .map_err(|e| e.to_string());
+                    Message::CurseForgeModpackFinished {
+                        project_id: label,
+                        result: res,
+                    }
+                },
+                |m| m,
+            ),
+        }
     }
 
     pub fn selected_instance(&self) -> Option<&Instance> {
@@ -952,14 +1013,28 @@ impl OxideApp {
     }
 
     fn trigger_modrinth_search(&mut self) -> Task<Message> {
+        let source = self.content_source;
+        if source == ContentSource::CurseForge
+            && cf_resolve_api_key(Some(&self.config.curseforge_api_key)).is_none()
+        {
+            self.modrinth_loading = false;
+            self.modrinth_hits.clear();
+            self.modrinth_total = 0;
+            return Task::none();
+        }
         self.modrinth_loading = true;
         let http = self.ctx.http.clone();
         let q = self.current_search_query();
+        let cf_key = self.config.curseforge_api_key.clone();
         Task::perform(
             async move {
-                search_projects(&http, &q)
-                    .await
-                    .map(|r| (r.hits, r.total_hits))
+                let res = match source {
+                    ContentSource::Modrinth => search_projects(&http, &q).await,
+                    ContentSource::CurseForge => {
+                        cf_search_projects(&http, Some(cf_key.as_str()), &q).await
+                    }
+                };
+                res.map(|r| (r.hits, r.total_hits))
                     .map_err(|e| e.to_string())
             },
             Message::ModrinthSearchResult,
@@ -1897,6 +1972,13 @@ impl OxideApp {
                 if ext == "mrpack" {
                     return self.start_local_mrpack_import(path);
                 }
+                if ext == "zip"
+                    && path.is_file()
+                    && detect_modpack_archive_kind(&path)
+                        .is_ok_and(|k| k == ModpackArchiveKind::CurseForgeZip)
+                {
+                    return self.start_local_mrpack_import(path);
+                }
                 if (ext == "jar" || ext == "zip") && path.is_file() {
                     let Some(inst) = self.selected_instance().cloned() else {
                         self.set_banner(
@@ -2417,6 +2499,22 @@ impl OxideApp {
                 self.modrinth_offset = 0;
                 self.trigger_modrinth_search()
             }
+            Message::ContentSourceChanged(src) => {
+                if self.content_source != src {
+                    self.content_source = src;
+                    self.modrinth_offset = 0;
+                    self.inspecting_project = None;
+                    self.inspecting_versions.clear();
+                    self.modrinth_hits.clear();
+                    self.modrinth_total = 0;
+                    return self.trigger_modrinth_search();
+                }
+                Task::none()
+            }
+            Message::CurseForgeApiKeyChanged(v) => {
+                self.config.curseforge_api_key = v;
+                Task::none()
+            }
             Message::ModrinthCategoryChanged(cat) => {
                 self.modrinth_category = cat;
                 self.modrinth_offset = 0;
@@ -2428,6 +2526,11 @@ impl OxideApp {
                 self.trigger_modrinth_search()
             }
             Message::ModrinthSearchSubmit => {
+                if self.content_source == ContentSource::CurseForge
+                    && !self.config.curseforge_api_key.trim().is_empty()
+                {
+                    let _ = self.config.save(&self.ctx.paths.config_file());
+                }
                 self.modrinth_offset = 0;
                 self.trigger_modrinth_search()
             }
@@ -2601,6 +2704,8 @@ impl OxideApp {
                     self.installing_projects.insert(project_id.clone());
                     let concurrency = self.config.download_concurrency;
                     let title = hit.title.clone();
+                    let source = self.content_source;
+                    let cf_key = self.config.curseforge_api_key.clone();
                     self.set_banner(
                         StatusKind::Info,
                         if vi {
@@ -2609,25 +2714,50 @@ impl OxideApp {
                             format!("Downloading & creating Instance from Modpack '{title}'...")
                         },
                     );
-                    return Task::perform(
-                        async move {
-                            let res = install_mrpack_from_project(
-                                &http,
-                                &paths,
-                                &project_id,
-                                Some(title),
-                                concurrency,
-                                Some(progress_tx),
-                            )
-                            .await
-                            .map_err(|e| e.to_string());
-                            Message::ModrinthModpackFinished {
-                                project_id,
-                                result: res,
-                            }
-                        },
-                        |m| m,
-                    );
+                    return match source {
+                        ContentSource::Modrinth => Task::perform(
+                            async move {
+                                let res = install_mrpack_from_project(
+                                    &http,
+                                    &paths,
+                                    &project_id,
+                                    Some(title),
+                                    concurrency,
+                                    Some(progress_tx),
+                                )
+                                .await
+                                .map_err(|e| e.to_string());
+                                Message::ModrinthModpackFinished {
+                                    project_id,
+                                    result: res,
+                                }
+                            },
+                            |m| m,
+                        ),
+                        ContentSource::CurseForge => Task::perform(
+                            async move {
+                                let res = match project_id.parse::<u64>() {
+                                    Ok(mod_id) => cf_install_modpack_from_project(
+                                        &http,
+                                        Some(cf_key.as_str()),
+                                        &paths,
+                                        mod_id,
+                                        Some(title),
+                                        concurrency,
+                                        Some(progress_tx),
+                                    )
+                                    .await
+                                    .map_err(|e| e.to_string()),
+                                    Err(e) => Err(format!("Invalid CurseForge project ID: {e}")),
+                                };
+                                Message::CurseForgeModpackFinished {
+                                    project_id,
+                                    result: res,
+                                }
+                            },
+                            |m| m,
+                        ),
+                    };
                 }
 
                 let Some(mut inst) = self.selected_instance().cloned() else {
@@ -2647,6 +2777,8 @@ impl OxideApp {
                     .modrinth_type
                     .content_kind()
                     .unwrap_or(ContentKind::Mod);
+                let source = self.content_source;
+                let cf_key = self.config.curseforge_api_key.clone();
                 self.installing_projects.insert(project_id.clone());
                 self.set_banner(
                     StatusKind::Info,
@@ -2665,18 +2797,35 @@ impl OxideApp {
 
                 Task::perform(
                     async move {
-                        let res = install_project_with_deps(
-                            &http,
-                            &paths,
-                            &mut inst,
-                            &project_id,
-                            None,
-                            kind,
-                            Some(progress_tx),
-                        )
-                        .await
-                        .map(|rep| (inst, rep))
-                        .map_err(|e| e.to_string());
+                        let res = match source {
+                            ContentSource::Modrinth => install_project_with_deps(
+                                &http,
+                                &paths,
+                                &mut inst,
+                                &project_id,
+                                None,
+                                kind,
+                                Some(progress_tx),
+                            )
+                            .await
+                            .map(|rep| (inst, rep))
+                            .map_err(|e| e.to_string()),
+                            ContentSource::CurseForge => match project_id.parse::<u64>() {
+                                Ok(mod_id) => cf_install_mod_with_deps(
+                                    &http,
+                                    Some(cf_key.as_str()),
+                                    &paths,
+                                    &mut inst,
+                                    mod_id,
+                                    kind,
+                                    Some(progress_tx),
+                                )
+                                .await
+                                .map(|rep| (inst, rep))
+                                .map_err(|e| e.to_string()),
+                                Err(e) => Err(format!("Invalid CurseForge project ID: {e}")),
+                            },
+                        };
                         Message::ModrinthInstallFinished {
                             project_id,
                             result: res,
@@ -2784,6 +2933,75 @@ impl OxideApp {
                             format!("Cài Modpack thất bại: {e}")
                         } else {
                             format!("Modpack install failed: {e}")
+                        },
+                    ),
+                }
+                Task::none()
+            }
+            Message::CurseForgeModpackFinished { project_id, result } => {
+                let vi = self.i18n().is_vi();
+                self.installing_projects.remove(&project_id);
+                if !self.has_active_progress_task() {
+                    self.clear_progress();
+                }
+                match result {
+                    Ok(rep) => {
+                        let inst = rep.instance;
+                        self.selected_instance_id = Some(inst.id.clone());
+                        self.reload_instances();
+                        self.active_tab = NavTab::Instances;
+                        let extra = if rep.skipped_no_api_key > 0 {
+                            if vi {
+                                format!(
+                                    " — đã trích overrides, cần nhập CurseForge API Key ở Cài đặt để tự tải {} mod",
+                                    rep.skipped_no_api_key
+                                )
+                            } else {
+                                format!(
+                                    " — overrides extracted; add a CurseForge API Key in Settings to auto-download {} mod(s)",
+                                    rep.skipped_no_api_key
+                                )
+                            }
+                        } else if !rep.blocked_mods.is_empty() {
+                            if vi {
+                                format!(
+                                    " — đã tải {} mod, {} mod bị tác giả chặn tải ngoài (xem MANUAL_DOWNLOADS.txt)",
+                                    rep.downloaded_mods,
+                                    rep.blocked_mods.len()
+                                )
+                            } else {
+                                format!(
+                                    " — downloaded {} mod(s); {} blocked by author (see MANUAL_DOWNLOADS.txt)",
+                                    rep.downloaded_mods,
+                                    rep.blocked_mods.len()
+                                )
+                            }
+                        } else if vi {
+                            format!(" — đã tải {} mod", rep.downloaded_mods)
+                        } else {
+                            format!(" — downloaded {} mod(s)", rep.downloaded_mods)
+                        };
+                        self.set_banner(
+                            StatusKind::Success,
+                            if vi {
+                                format!(
+                                    "Đã nhập CurseForge Modpack '{}' (MC {} • {}){extra}",
+                                    inst.name, inst.mc_version, inst.loader
+                                )
+                            } else {
+                                format!(
+                                    "Imported CurseForge Modpack '{}' (MC {} • {}){extra}",
+                                    inst.name, inst.mc_version, inst.loader
+                                )
+                            },
+                        );
+                    }
+                    Err(e) => self.set_banner(
+                        StatusKind::Error,
+                        if vi {
+                            format!("Nhập CurseForge Modpack thất bại: {e}")
+                        } else {
+                            format!("CurseForge Modpack import failed: {e}")
                         },
                     ),
                 }

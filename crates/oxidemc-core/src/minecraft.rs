@@ -8,7 +8,9 @@ use crate::instance::Instance;
 use crate::java::{
     discover_java_runtimes, install_adoptium_jre, required_java_major, select_best_java,
 };
-use crate::loaders::{fetch_loader_profile_cached, maven_coord_to_path};
+use crate::loaders::{
+    fetch_loader_profile_cached, install_forge_or_neoforge_profile, maven_coord_to_path,
+};
 use crate::paths::LauncherPaths;
 use crate::{APP_NAME, APP_VERSION, CoreError, CoreResult};
 use chrono::{DateTime, Utc};
@@ -489,28 +491,7 @@ async fn prepare_launch_inner(
     let details = fetch_version_details(http, paths, &instance.mc_version).await?;
     let meta_ms = t_meta.elapsed().as_millis();
 
-    // 1. Resolve Mod Loader profile (disk-cached Fabric / Quilt profile avoids network latency)
-    let t_loader = std::time::Instant::now();
-    let loader_profile = if instance.loader != crate::instance::ModLoader::Vanilla {
-        send_stage(
-            1,
-            &format!("Loading {} profile...", instance.loader.display_name()),
-        );
-        fetch_loader_profile_cached(
-            http,
-            paths,
-            instance.loader,
-            &instance.mc_version,
-            instance.loader_version.as_deref(),
-            verify_strict,
-        )
-        .await?
-    } else {
-        None
-    };
-    let loader_ms = t_loader.elapsed().as_millis();
-
-    // 2. Resolve Java Runtime (O(1) managed/cached lookup -> auto-download Adoptium JRE if missing)
+    // 1. Resolve Java Runtime first so headless Forge/NeoForge installer processors can run if needed
     let t_java = std::time::Instant::now();
     let required_major = required_java_major(
         &instance.mc_version,
@@ -528,6 +509,65 @@ async fn prepare_launch_inner(
     .await?;
     let java_ms = t_java.elapsed().as_millis();
 
+    // Client JAR path (downloaded early for Forge/NeoForge processor patching, or with libraries below)
+    let client_jar = paths
+        .versions_dir()
+        .join(&details.id)
+        .join(format!("{}.jar", details.id));
+    let client_task = DownloadTask {
+        url: details.downloads.client.url.clone(),
+        dest: client_jar.clone(),
+        checksum: Some(Checksum::Sha1(details.downloads.client.sha1.clone())),
+        expected_size: Some(details.downloads.client.size),
+        label: format!("minecraft-{}.jar", details.id),
+    };
+
+    // 2. Resolve Mod Loader profile (disk-cached Fabric / Quilt / NeoForge / Forge)
+    let t_loader = std::time::Instant::now();
+    let loader_profile = match instance.loader {
+        crate::instance::ModLoader::Vanilla => None,
+        crate::instance::ModLoader::NeoForge | crate::instance::ModLoader::Forge => {
+            if !client_jar.is_file() || verify_strict {
+                download_file_fast(http, &client_task, None).await?;
+            }
+            send_stage(
+                2,
+                &format!("Preparing {} loader...", instance.loader.display_name()),
+            );
+            Some(
+                install_forge_or_neoforge_profile(
+                    http,
+                    paths,
+                    instance.loader,
+                    &instance.mc_version,
+                    instance.loader_version.as_deref(),
+                    &java_bin,
+                    &client_jar,
+                    config.download_concurrency,
+                    verify_strict,
+                    progress_tx.clone(),
+                )
+                .await?,
+            )
+        }
+        _ => {
+            send_stage(
+                1,
+                &format!("Loading {} profile...", instance.loader.display_name()),
+            );
+            fetch_loader_profile_cached(
+                http,
+                paths,
+                instance.loader,
+                &instance.mc_version,
+                instance.loader_version.as_deref(),
+                verify_strict,
+            )
+            .await?
+        }
+    };
+    let loader_ms = t_loader.elapsed().as_millis();
+
     // 3. Collect downloads: client JAR + libraries + natives + loader libraries
     let mut tasks: Vec<DownloadTask> = Vec::new();
     let mut classpath_entries: Vec<(String, PathBuf)> = Vec::new();
@@ -535,17 +575,7 @@ async fn prepare_launch_inner(
     let mut modern_native_jars: Vec<PathBuf> = Vec::new();
 
     // Client JAR
-    let client_jar = paths
-        .versions_dir()
-        .join(&details.id)
-        .join(format!("{}.jar", details.id));
-    tasks.push(DownloadTask {
-        url: details.downloads.client.url.clone(),
-        dest: client_jar.clone(),
-        checksum: Some(Checksum::Sha1(details.downloads.client.sha1.clone())),
-        expected_size: Some(details.downloads.client.size),
-        label: format!("minecraft-{}.jar", details.id),
-    });
+    tasks.push(client_task);
 
     // Loader libraries FIRST so they take precedence on classpath (e.g. newer ASM/loader)
     let mut seen_artifacts: HashSet<String> = HashSet::new();
@@ -556,13 +586,15 @@ async fn prepare_launch_inner(
             }
             let key = maven_dedup_key(&lib.name);
             let dest = paths.libraries_dir().join(&lib.path);
-            tasks.push(DownloadTask {
-                url: lib.url.clone(),
-                dest: dest.clone(),
-                checksum: lib.sha1.clone().map(Checksum::Sha1),
-                expected_size: None,
-                label: lib.name.clone(),
-            });
+            if !lib.url.is_empty() {
+                tasks.push(DownloadTask {
+                    url: lib.url.clone(),
+                    dest: dest.clone(),
+                    checksum: lib.sha1.clone().map(Checksum::Sha1),
+                    expected_size: None,
+                    label: lib.name.clone(),
+                });
+            }
             if seen_artifacts.insert(key) {
                 classpath_entries.push((lib.name.clone(), dest));
             }

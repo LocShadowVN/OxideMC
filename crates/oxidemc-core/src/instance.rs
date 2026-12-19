@@ -29,10 +29,12 @@ impl ModLoader {
         ModLoader::Forge,
     ];
 
-    /// Loaders directly launchable without external installer patching.
+    /// Loaders directly launchable by OxideMC (including headless Forge & NeoForge installer support).
     pub const SUPPORTED: &'static [ModLoader] = &[
         ModLoader::Oxide,
         ModLoader::Fabric,
+        ModLoader::NeoForge,
+        ModLoader::Forge,
         ModLoader::Quilt,
         ModLoader::Vanilla,
     ];

@@ -58,7 +58,9 @@ public final class OxideChunkSectionBridge {
             try {
                 MethodHandles.Lookup lookup = MethodHandles.lookup();
                 Class<?> sCls = section.getClass();
-                mhSecStates = lookup.unreflect(sCls.getMethod("getStates"))
+                java.lang.reflect.Method mStates = sCls.getMethod("getStates");
+                mStates.setAccessible(true);
+                mhSecStates = lookup.unreflect(mStates)
                     .asType(MethodType.methodType(Object.class, Object.class));
                 Object statesObj = mhSecStates.invokeExact(section);
                 if (statesObj == null) {
@@ -70,15 +72,24 @@ public final class OxideChunkSectionBridge {
                 if (dataObj == null) {
                     return false;
                 }
+                // PalettedContainer.Data is a package-private record: read declared fields via setAccessible(true)
                 Class<?> dCls = dataObj.getClass();
-                mhDataStorage = lookup.unreflect(dCls.getMethod("storage"))
+                Field fStorage = dCls.getDeclaredField("storage");
+                fStorage.setAccessible(true);
+                mhDataStorage = lookup.unreflectGetter(fStorage)
                     .asType(MethodType.methodType(Object.class, Object.class));
-                mhDataPalette = lookup.unreflect(dCls.getMethod("palette"))
+                Field fPalette = dCls.getDeclaredField("palette");
+                fPalette.setAccessible(true);
+                mhDataPalette = lookup.unreflectGetter(fPalette)
                     .asType(MethodType.methodType(Object.class, Object.class));
-                Class<?> palIface = dCls.getMethod("palette").getReturnType();
-                mhPaletteSize = lookup.unreflect(palIface.getMethod("getSize"))
+                Class<?> palIface = fPalette.getType();
+                java.lang.reflect.Method mPalSize = palIface.getMethod("getSize");
+                mPalSize.setAccessible(true);
+                mhPaletteSize = lookup.unreflect(mPalSize)
                     .asType(MethodType.methodType(int.class, Object.class));
-                mhPaletteValueFor = lookup.unreflect(palIface.getMethod("valueFor", int.class))
+                java.lang.reflect.Method mPalVal = palIface.getMethod("valueFor", int.class);
+                mPalVal.setAccessible(true);
+                mhPaletteValueFor = lookup.unreflect(mPalVal)
                     .asType(MethodType.methodType(Object.class, Object.class, int.class));
 
                 simpleBitStorageClass = Class.forName("net.minecraft.util.SimpleBitStorage");
@@ -89,7 +100,8 @@ public final class OxideChunkSectionBridge {
 
                 handlesReady = true;
                 return true;
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                System.err.println("[OxideCompanion] WARN: ChunkSection bridge init failed: " + t);
                 handlesFailed = true;
                 return false;
             }
@@ -107,24 +119,35 @@ public final class OxideChunkSectionBridge {
             try {
                 MethodHandles.Lookup lookup = MethodHandles.lookup();
                 Class<?> stCls = blockState.getClass();
-                mhIsAir = lookup.unreflect(stCls.getMethod("isAir"))
+                java.lang.reflect.Method mIsAir = stCls.getMethod("isAir");
+                mIsAir.setAccessible(true);
+                mhIsAir = lookup.unreflect(mIsAir)
                     .asType(MethodType.methodType(boolean.class, Object.class));
-                mhIsRandomlyTicking = lookup.unreflect(stCls.getMethod("isRandomlyTicking"))
+                java.lang.reflect.Method mTicking = stCls.getMethod("isRandomlyTicking");
+                mTicking.setAccessible(true);
+                mhIsRandomlyTicking = lookup.unreflect(mTicking)
                     .asType(MethodType.methodType(boolean.class, Object.class));
-                mhGetFluidState = lookup.unreflect(stCls.getMethod("getFluidState"))
+                java.lang.reflect.Method mFluid = stCls.getMethod("getFluidState");
+                mFluid.setAccessible(true);
+                mhGetFluidState = lookup.unreflect(mFluid)
                     .asType(MethodType.methodType(Object.class, Object.class));
                 Object sampleFluid = mhGetFluidState.invokeExact(blockState);
                 if (sampleFluid == null) {
                     return false;
                 }
                 Class<?> flCls = sampleFluid.getClass();
-                mhFluidIsEmpty = lookup.unreflect(flCls.getMethod("isEmpty"))
+                java.lang.reflect.Method mFlEmpty = flCls.getMethod("isEmpty");
+                mFlEmpty.setAccessible(true);
+                mhFluidIsEmpty = lookup.unreflect(mFlEmpty)
                     .asType(MethodType.methodType(boolean.class, Object.class));
-                mhFluidIsTicking = lookup.unreflect(flCls.getMethod("isRandomlyTicking"))
+                java.lang.reflect.Method mFlTicking = flCls.getMethod("isRandomlyTicking");
+                mFlTicking.setAccessible(true);
+                mhFluidIsTicking = lookup.unreflect(mFlTicking)
                     .asType(MethodType.methodType(boolean.class, Object.class));
                 stateHandlesReady = true;
                 return true;
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                System.err.println("[OxideCompanion] WARN: BlockState bridge init failed: " + t);
                 handlesFailed = true;
                 return false;
             }

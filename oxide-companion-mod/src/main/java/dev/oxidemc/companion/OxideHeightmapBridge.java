@@ -111,15 +111,24 @@ public final class OxideHeightmapBridge {
                 if (dataObj == null) {
                     return false;
                 }
+                // PalettedContainer.Data is a package-private record: read declared fields via setAccessible(true)
                 Class<?> dCls = dataObj.getClass();
-                mhDataStorage = lookup.unreflect(dCls.getMethod("storage"))
+                Field fStorage = dCls.getDeclaredField("storage");
+                fStorage.setAccessible(true);
+                mhDataStorage = lookup.unreflectGetter(fStorage)
                     .asType(MethodType.methodType(Object.class, Object.class));
-                mhDataPalette = lookup.unreflect(dCls.getMethod("palette"))
+                Field fPalette = dCls.getDeclaredField("palette");
+                fPalette.setAccessible(true);
+                mhDataPalette = lookup.unreflectGetter(fPalette)
                     .asType(MethodType.methodType(Object.class, Object.class));
-                Class<?> palIface = dCls.getMethod("palette").getReturnType();
-                mhPaletteSize = lookup.unreflect(palIface.getMethod("getSize"))
+                Class<?> palIface = fPalette.getType();
+                Method mPalSize = palIface.getMethod("getSize");
+                mPalSize.setAccessible(true);
+                mhPaletteSize = lookup.unreflect(mPalSize)
                     .asType(MethodType.methodType(int.class, Object.class));
-                mhPaletteValueFor = lookup.unreflect(palIface.getMethod("valueFor", int.class))
+                Method mPalVal = palIface.getMethod("valueFor", int.class);
+                mPalVal.setAccessible(true);
+                mhPaletteValueFor = lookup.unreflect(mPalVal)
                     .asType(MethodType.methodType(Object.class, Object.class, int.class));
 
                 simpleBitStorageClass = Class.forName("net.minecraft.util.SimpleBitStorage");
@@ -130,7 +139,8 @@ public final class OxideHeightmapBridge {
 
                 handlesReady = true;
                 return true;
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                System.err.println("[OxideCompanion] WARN: Heightmap bridge init failed: " + t);
                 handlesFailed = true;
                 return false;
             }

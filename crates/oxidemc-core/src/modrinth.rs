@@ -523,6 +523,11 @@ pub async fn update_all_content(
     let mut failed = Vec::new();
 
     for (idx, (old_filename, tracked)) in tracked_snapshot.into_iter().enumerate() {
+        // Skip CurseForge-tracked mods in Modrinth updater
+        if tracked.project_id.starts_with("cf:") {
+            up_to_date += 1;
+            continue;
+        }
         if let Some(tx) = &progress_tx {
             let _ = tx.send(DownloadProgress {
                 completed_files: idx,

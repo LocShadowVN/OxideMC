@@ -306,11 +306,16 @@ pub fn resolve_relaunch_executable(installer_name: &str) -> Option<PathBuf> {
 
 /// Spawn the newly updated OxideMC executable detached from parent stdio so it survives the current process exiting.
 pub fn spawn_relaunch_detached(exe: &Path) -> CoreResult<()> {
-    std::process::Command::new(exe)
-        .stdin(Stdio::null())
+    let mut cmd = std::process::Command::new(exe);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000 | 0x0000_0200); // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    }
+    cmd.spawn()?;
     Ok(())
 }
 
@@ -468,8 +473,10 @@ pub fn launch_update_installer(installer_path: &Path) -> CoreResult<String> {
     #[cfg(target_os = "windows")]
     {
         if fname.ends_with(".exe") {
+            use std::os::windows::process::CommandExt;
             std::process::Command::new(installer_path)
                 .arg("/SILENT")
+                .creation_flags(0x0800_0000)
                 .spawn()?;
             return Ok(format!("Running Windows installer ({fname})..."));
         }

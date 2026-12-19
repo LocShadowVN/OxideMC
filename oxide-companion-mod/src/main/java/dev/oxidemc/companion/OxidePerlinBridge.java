@@ -91,9 +91,16 @@ public final class OxidePerlinBridge {
         fLowestFreqValue.setAccessible(true);
 
         Object ampList = fAmplitudes.get(perlinNoise);
-        Class<?> ampCls = ampList.getClass();
+        Class<?> ampCls;
+        try {
+            ampCls = Class.forName("it.unimi.dsi.fastutil.doubles.DoubleList");
+        } catch (ClassNotFoundException ignored) {
+            ampCls = ampList.getClass();
+        }
         mAmpSize = ampCls.getMethod("size");
+        mAmpSize.setAccessible(true);
         mAmpGetDouble = ampCls.getMethod("getDouble", int.class);
+        mAmpGetDouble.setAccessible(true);
 
         Class<?> improvedCls = fNoiseLevels.getType().getComponentType();
         fPerm = improvedCls.getDeclaredField("p");
@@ -237,6 +244,7 @@ public final class OxidePerlinBridge {
                     m = mNoiseHolderNoise;
                     if (m == null) {
                         m = noiseHolder.getClass().getMethod("noise");
+                        m.setAccessible(true);
                         mNoiseHolderNoise = m;
                     }
                 }
@@ -272,6 +280,7 @@ public final class OxidePerlinBridge {
 
         Object mainObj = fBlendMain.get(blended);
         mPerlinGetOctave = mainObj.getClass().getMethod("getOctaveNoise", int.class);
+        mPerlinGetOctave.setAccessible(true);
         ensureFields(mainObj);
         blendedFieldsResolved = true;
     }

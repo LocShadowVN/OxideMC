@@ -1,6 +1,10 @@
 package net.minecraft.world.level.levelgen;
 
+import net.minecraft.world.level.levelgen.synth.NormalNoise;
+
 public interface DensityFunction {
+    double compute(FunctionContext context);
+
     interface FunctionContext {
         int blockX();
         int blockY();
@@ -12,7 +16,7 @@ public interface DensityFunction {
     }
 
     final class NoiseHolder {
-        public Object noise() {
+        public NormalNoise noise() {
             return null;
         }
     }

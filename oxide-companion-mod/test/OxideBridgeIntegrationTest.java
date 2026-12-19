@@ -1,10 +1,15 @@
 import dev.oxidemc.bridge.OxideFastHandles;
 import dev.oxidemc.bridge.OxideNativeBridge;
 import dev.oxidemc.companion.OxideCompanionMod;
+import dev.oxidemc.companion.OxideMixinPlugin;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
+import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.synth.NormalNoise;
+import org.spongepowered.asm.service.IClassBytecodeProvider;
+import org.spongepowered.asm.service.IMixinService;
 
 /**
  * End-to-end Java 22+ Project Panama FFM ABI v8 integration test against live `liboxidemc_native`.
@@ -162,6 +167,23 @@ public final class OxideBridgeIntegrationTest {
         long dLen = bridge.zlibDecompress(comp, (int) cLen, decomp);
         check(dLen == 2048L && Arrays.equals(layer, decomp), "zlibDecompress parity");
 
-        System.out.println("[OxideBridgeTest] PASS: all ABI v8 Java<->Rust FFM kernels verified bit-exact!");
+        // 8. Mixin & Sponge Service ABI regression guard (catches stub signature bugs like IBytecodeProvider)
+        check(
+            IMixinService.class.getMethod("getBytecodeProvider").getReturnType() == IClassBytecodeProvider.class,
+            "IMixinService.getBytecodeProvider() must return IClassBytecodeProvider"
+        );
+        check(
+            IClassBytecodeProvider.class.getMethod("getClassNode", String.class, boolean.class) != null,
+            "IClassBytecodeProvider.getClassNode(String, boolean) missing"
+        );
+        check(
+            DensityFunction.NoiseHolder.class.getMethod("noise").getReturnType() == NormalNoise.class,
+            "DensityFunction.NoiseHolder.noise() must return NormalNoise"
+        );
+        OxideMixinPlugin plugin = new OxideMixinPlugin();
+        plugin.onLoad("dev.oxidemc.companion.mixin");
+        check(plugin.getRefMapperConfig() == null, "plugin refmap must be null");
+
+        System.out.println("[OxideBridgeTest] PASS: all ABI v8 Java<->Rust FFM kernels & Mixin ABI guards verified!");
     }
 }

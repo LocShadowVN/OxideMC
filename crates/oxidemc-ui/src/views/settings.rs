@@ -493,7 +493,7 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             .wrapping(text::Wrapping::WordOrGlyph),
             toggler(app.config.auto_sync_companion_mod)
                 .label(i18n.t(
-                    "Auto-sync OxideEngine Rust Mod (MC 26.x+ / Java 22+ FFM + 20 Active Mixins + F3 HUD)",
+                    "Auto-sync OxideEngine Rust Mod (MC 26.x+ / Java 22+ FFM + 21 Active Mixins + F3 HUD)",
                     "Tự đồng bộ Mod Rust OxideEngine (MC 26.x+ / Java 22+ FFM + 20 Mixin Rust + HUD F3)"
                 ))
                 .on_toggle(Message::AutoSyncCompanionToggled),
@@ -697,6 +697,31 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                                 .style(input_style(p))
                                 .padding([9, 11])
                                 .width(Length::Fill),
+                            text(i18n.t(
+                                "CurseForge API Key (optional — console.curseforge.com)",
+                                "CurseForge API Key (tùy chọn — console.curseforge.com)"
+                            ))
+                            .size(12)
+                            .color(p.text_muted),
+                            row![
+                                text_input(
+                                    "$2a$10$...",
+                                    &app.config.curseforge_api_key
+                                )
+                                .on_input(Message::CurseForgeApiKeyChanged)
+                                .secure(true)
+                                .style(input_style(p))
+                                .padding([9, 11])
+                                .width(Length::Fill),
+                                button(text(i18n.t("Get Key", "Lấy Key")).size(12))
+                                    .padding([8, 12])
+                                    .style(secondary_button(p))
+                                    .on_press(Message::OpenUrl(
+                                        "https://console.curseforge.com/".to_string()
+                                    )),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
                         ]
                         .spacing(10),
                     )

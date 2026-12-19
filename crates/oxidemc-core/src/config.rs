@@ -61,6 +61,9 @@ pub struct LauncherConfig {
     /// Optional custom Azure AD Client ID for Microsoft OAuth Device Code flow.
     /// Defaults to a public consumer client ID placeholder that users can override in Settings.
     pub microsoft_client_id: String,
+    /// Optional CurseForge Core API v1 key (`console.curseforge.com`) for CurseForge search & modpack downloads.
+    #[serde(default)]
+    pub curseforge_api_key: String,
     pub last_selected_instance: Option<String>,
 }
 
@@ -84,6 +87,7 @@ impl Default for LauncherConfig {
             close_launcher_on_launch: false,
             boost_preset: "ultra_fps".to_string(),
             microsoft_client_id: "00000000402b5328".to_string(),
+            curseforge_api_key: String::new(),
             last_selected_instance: None,
         }
     }

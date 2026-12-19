@@ -356,8 +356,8 @@ fn create_instance_card<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Messag
             row![
                 text_input(
                     i18n.t(
-                        "Or import a local .mrpack path (or drag & drop .mrpack anywhere)...",
-                        "Hoặc nhập đường dẫn .mrpack cục bộ (hoặc kéo-thả .mrpack vào cửa sổ)..."
+                        "Or import a local .mrpack / CurseForge .zip path (or drag & drop anywhere)...",
+                        "Hoặc nhập đường dẫn .mrpack / CurseForge .zip (hoặc kéo-thả vào cửa sổ)..."
                     ),
                     &app.mrpack_import_path
                 )
@@ -366,7 +366,7 @@ fn create_instance_card<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Messag
                 .style(input_style(p))
                 .padding([8, 10])
                 .width(Length::Fill),
-                button(text(i18n.t("Import .mrpack", "Nhập .mrpack")).size(12))
+                button(text(i18n.t("Import Pack", "Nhập Modpack")).size(12))
                     .padding([8, 14])
                     .style(secondary_button(p))
                     .on_press(Message::ImportLocalMrpackSubmit),

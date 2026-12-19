@@ -483,7 +483,7 @@ public final class OxideWorldOcclusion {
             return cached.byteValue();
         }
         boolean opaque = (boolean) mhCanOcclude.invokeExact(state)
-            && (int) mhGetLightBlock.invokeExact(state) >= 15
+            && (mhGetLightBlock == null || (int) mhGetLightBlock.invokeExact(state) >= 15)
             && !(boolean) mhUseShapeLight.invokeExact(state);
         byte val = (byte) (opaque ? 1 : 0);
         if (cache.size() < 8192) {
@@ -670,11 +670,21 @@ public final class OxideWorldOcclusion {
                                     continue;
                                 }
                                 Class<?> stCls = sampleState.getClass();
-                                mhCanOcclude = lookup.unreflect(stCls.getMethod("canOcclude"))
+                                Method mCanOcc = stCls.getMethod("canOcclude");
+                                mCanOcc.setAccessible(true);
+                                mhCanOcclude = lookup.unreflect(mCanOcc)
                                     .asType(MethodType.methodType(boolean.class, Object.class));
-                                mhGetLightBlock = lookup.unreflect(stCls.getMethod("getLightBlock"))
-                                    .asType(MethodType.methodType(int.class, Object.class));
-                                mhUseShapeLight = lookup.unreflect(stCls.getMethod("useShapeForLightOcclusion"))
+                                try {
+                                    Method mLightBlk = stCls.getMethod("getLightBlock");
+                                    mLightBlk.setAccessible(true);
+                                    mhGetLightBlock = lookup.unreflect(mLightBlk)
+                                        .asType(MethodType.methodType(int.class, Object.class));
+                                } catch (NoSuchMethodException ignored) {
+                                    mhGetLightBlock = null;
+                                }
+                                Method mShapeLight = stCls.getMethod("useShapeForLightOcclusion");
+                                mShapeLight.setAccessible(true);
+                                mhUseShapeLight = lookup.unreflect(mShapeLight)
                                     .asType(MethodType.methodType(boolean.class, Object.class));
                             }
 
@@ -683,7 +693,9 @@ public final class OxideWorldOcclusion {
                                 fastContainerChecked = true;
                                 try {
                                     Class<?> sCls = sec.getClass();
-                                    mhSecStates = lookup.unreflect(sCls.getMethod("getStates"))
+                                    Method mStates = sCls.getMethod("getStates");
+                                    mStates.setAccessible(true);
+                                    mhSecStates = lookup.unreflect(mStates)
                                         .asType(MethodType.methodType(Object.class, Object.class));
                                     Object statesObj = mhSecStates.invokeExact(sec);
                                     if (statesObj != null) {
@@ -691,16 +703,25 @@ public final class OxideWorldOcclusion {
                                         fContainerData.setAccessible(true);
                                         Object dataObj = fContainerData.get(statesObj);
                                         if (dataObj != null) {
+                                            // PalettedContainer.Data is a package-private record: use declared field getters
                                             Class<?> dCls = dataObj.getClass();
-                                            mhDataStorage = lookup.unreflect(dCls.getMethod("storage"))
+                                            Field fStorage = dCls.getDeclaredField("storage");
+                                            fStorage.setAccessible(true);
+                                            mhDataStorage = lookup.unreflectGetter(fStorage)
                                                 .asType(MethodType.methodType(Object.class, Object.class));
-                                            mhDataPalette = lookup.unreflect(dCls.getMethod("palette"))
+                                            Field fPalette = dCls.getDeclaredField("palette");
+                                            fPalette.setAccessible(true);
+                                            mhDataPalette = lookup.unreflectGetter(fPalette)
                                                 .asType(MethodType.methodType(Object.class, Object.class));
                                             Object palObj = mhDataPalette.invokeExact(dataObj);
-                                            Class<?> palIface = dCls.getMethod("palette").getReturnType();
-                                            mhPaletteSize = lookup.unreflect(palIface.getMethod("getSize"))
+                                            Class<?> palIface = fPalette.getType();
+                                            Method mPalSize = palIface.getMethod("getSize");
+                                            mPalSize.setAccessible(true);
+                                            mhPaletteSize = lookup.unreflect(mPalSize)
                                                 .asType(MethodType.methodType(int.class, Object.class));
-                                            mhPaletteValueFor = lookup.unreflect(palIface.getMethod("valueFor", int.class))
+                                            Method mPalVal = palIface.getMethod("valueFor", int.class);
+                                            mPalVal.setAccessible(true);
+                                            mhPaletteValueFor = lookup.unreflect(mPalVal)
                                                 .asType(MethodType.methodType(Object.class, Object.class, int.class));
                                             Class<?> simpleBsCls = Class.forName("net.minecraft.util.SimpleBitStorage");
                                             fBitStorageData = simpleBsCls.getDeclaredField("data");
@@ -710,7 +731,8 @@ public final class OxideWorldOcclusion {
                                             fastContainerAvailable = (palObj != null);
                                         }
                                     }
-                                } catch (Throwable ignored) {
+                                } catch (Throwable t) {
+                                    System.err.println("[OxideCompanion] WARN: WorldOcclusion fast BitStorage init failed: " + t);
                                     fastContainerAvailable = false;
                                 }
                             }
