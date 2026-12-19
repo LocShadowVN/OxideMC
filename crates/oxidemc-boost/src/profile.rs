@@ -1,4 +1,6 @@
-use crate::hardware::{GpuVendor, HardwareProfile};
+#[cfg(target_os = "linux")]
+use crate::hardware::GpuVendor;
+use crate::hardware::HardwareProfile;
 use oxidemc_core::config::Language;
 use oxidemc_core::instance::ModLoader;
 use oxidemc_core::minecraft::LaunchSpec;
@@ -260,6 +262,7 @@ pub fn build_runtime_plan_with_options(
     enable_aot_cache: bool,
 ) -> OxideRuntimePlan {
     let mut jvm = Vec::new();
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut env = HashMap::new();
     let mut notes = Vec::new();
 
@@ -547,7 +550,12 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
     // generation invalidates AOT training and stalls Windows launch by 2–4 minutes.
     let is_dynamic_mixin_loader = spec.main_class.contains("fabricmc")
         || spec.main_class.contains("quiltmc")
-        || spec.main_class.contains("KnotClient");
+        || spec.main_class.contains("KnotClient")
+        || spec.main_class.contains("neoforged")
+        || spec.main_class.contains("minecraftforge")
+        || spec.main_class.contains("BootstrapLauncher")
+        || spec.main_class.contains("ModLauncher")
+        || spec.main_class.contains("ForgeBootstrap");
     if is_dynamic_mixin_loader {
         spec.jvm_args.retain(|a| {
             !a.starts_with("-XX:AOTCache=")

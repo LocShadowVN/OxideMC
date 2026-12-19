@@ -154,7 +154,11 @@ public final class OxideChunkSectionBridge {
         }
     }
 
-    private static byte classifyBlockState(Object state, IdentityHashMap<Object, Byte> cache) throws Throwable {
+    private static byte classifyBlockState(
+        Object state,
+        IdentityHashMap<Object, Byte> cache,
+        boolean skipFluidOnAir
+    ) throws Throwable {
         if (state == null) {
             return 0;
         }
@@ -166,17 +170,20 @@ public final class OxideChunkSectionBridge {
             throw new IllegalStateException("BlockState handles unavailable");
         }
         int flags = 0;
-        if (!(boolean) mhIsAir.invokeExact(state)) {
+        boolean air = (boolean) mhIsAir.invokeExact(state);
+        if (!air) {
             flags |= 1;
             if ((boolean) mhIsRandomlyTicking.invokeExact(state)) {
                 flags |= 2;
             }
         }
-        Object fluid = mhGetFluidState.invokeExact(state);
-        if (fluid != null && !(boolean) mhFluidIsEmpty.invokeExact(fluid)) {
-            flags |= 8;
-            if ((boolean) mhFluidIsTicking.invokeExact(fluid)) {
-                flags |= 4;
+        if (!skipFluidOnAir || !air) {
+            Object fluid = mhGetFluidState.invokeExact(state);
+            if (fluid != null && !(boolean) mhFluidIsEmpty.invokeExact(fluid)) {
+                flags |= 8;
+                if ((boolean) mhFluidIsTicking.invokeExact(fluid)) {
+                    flags |= 4;
+                }
             }
         }
         byte val = (byte) flags;
@@ -187,9 +194,14 @@ public final class OxideChunkSectionBridge {
     }
 
     /**
-     * Returns packed `nonEmpty | (tickingBlocks << 16) | (tickingFluids << 32)` or `-1L` to fall back to vanilla Java.
+     * Returns packed `nonEmptyLegacy | (tickingBlocks << 16) | (tickingFluids << 32) | (fluidCount << 48)`,
+     * or `-1L` to fall back to vanilla Java.
      */
     public static long countSectionBlocks(Object section) {
+        return countSectionBlocks(section, false);
+    }
+
+    public static long countSectionBlocks(Object section, boolean separateFluidCount) {
         if (section == null) {
             return -1L;
         }
@@ -222,12 +234,13 @@ public final class OxideChunkSectionBridge {
             IdentityHashMap<Object, Byte> cache = STATE_FLAG_CACHE.get();
             if (palSize == 1) {
                 Object onlyState = mhPaletteValueFor.invokeExact(palObj, 0);
-                int f = classifyBlockState(onlyState, cache) & 0xFF;
-                long nonEmpty = (((f & 1) != 0 ? 4096L : 0L) + ((f & 8) != 0 ? 4096L : 0L));
+                int f = classifyBlockState(onlyState, cache, separateFluidCount) & 0xFF;
+                long fluidCnt = (f & 8) != 0 ? 4096L : 0L;
+                long nonEmpty = ((f & 1) != 0 ? 4096L : 0L) + fluidCnt;
                 long tickBlk = (f & 2) != 0 ? 4096L : 0L;
                 long tickFld = (f & 4) != 0 ? 4096L : 0L;
                 OxideMetrics.incSectionScan();
-                return nonEmpty | (tickBlk << 16) | (tickFld << 32);
+                return nonEmpty | (tickBlk << 16) | (tickFld << 32) | (fluidCnt << 48);
             }
 
             Object storageObj = mhDataStorage.invokeExact(dataObj);
@@ -243,7 +256,7 @@ public final class OxideChunkSectionBridge {
             byte[] palFlags = PALETTE_FLAGS_BUF.get();
             for (int pi = 0; pi < palSize; pi++) {
                 Object st = mhPaletteValueFor.invokeExact(palObj, pi);
-                palFlags[pi] = classifyBlockState(st, cache);
+                palFlags[pi] = classifyBlockState(st, cache, separateFluidCount);
             }
 
             long packed = OxideFastHandles.countSectionBlocksFromBitstorage(words, bits, palFlags, palSize);

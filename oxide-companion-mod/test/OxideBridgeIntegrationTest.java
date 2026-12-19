@@ -81,6 +81,24 @@ public final class OxideBridgeIntegrationTest {
         check((multiOut[(3 << 4) | 2] & 0xFF) == 4, "map 0 col (2,3) expected 4");
         check((multiOut[256 + ((3 << 4) | 2)] & 0xFF) == 12, "map 1 col (2,3) expected 12");
 
+        // 3b. Direct BitStorage section block + fluid counting (MC 26.1-26.3 legacy + MC 26.4+ fluidCount)
+        byte[] secPalFlags = new byte[] {
+            0,      // 0: air
+            1,      // 1: solid stone (nonEmpty)
+            1 | 2,  // 2: ticking solid
+            1 | 8 | 4 // 3: waterlogged/fluid ticking (nonEmpty + fluid + tickingFluid)
+        };
+        long secPacked = OxideFastHandles.countSectionBlocksFromBitstorage(hWords, 4, secPalFlags, 4);
+        check(secPacked != -1L, "countSectionBlocksFromBitstorage failed");
+        int legacyNonEmpty = (int) (secPacked & 0xFFFFL);
+        int tickBlk = (int) ((secPacked >>> 16) & 0xFFFFL);
+        int tickFld = (int) ((secPacked >>> 32) & 0xFFFFL);
+        int fluidCnt = (int) ((secPacked >>> 48) & 0xFFFFL);
+        check(legacyNonEmpty == (4 * 256 + 3), "legacy nonEmpty expected 1027, got " + legacyNonEmpty);
+        check(fluidCnt == 1, "MC 26.4+ fluidCount expected 1, got " + fluidCnt);
+        check((legacyNonEmpty - fluidCnt) == (4 * 256 + 2), "MC 26.4+ pure nonEmpty expected 1026");
+        check(tickBlk == 1 && tickFld == 1, "ticking counts expected (1, 1)");
+
         // 4. DataLayer SIMD fill, copy & uniform compaction (ABI v8)
         byte[] layer = new byte[2048];
         check(OxideFastHandles.dataLayerIsEmpty(layer), "fresh layer must be empty");

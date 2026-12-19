@@ -2,6 +2,30 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.12.0] — 2026-12-19
+
+### Companion Mod: Fixed Mixin Bytecode Probing & Full Minecraft 26.4+ Compatibility (24 Adaptive Mixins)
+- **Fixed Root Cause of Silent Mixin Skipping (`IClassBytecodeProvider`)**:
+  - Replaced the broken `IBytecodeProvider` compile stub with SpongePowered Mixin 0.8+'s real `IClassBytecodeProvider` interface and added detailed bytecode-probe diagnostics + regression guards in `OxideBridgeIntegrationTest`, eliminating `NoSuchMethodError` skips across Fabric Loader.
+  - Added `RustShiftedNoiseBatchMixin` (`DensityFunctions$ShiftedNoise.fillArray`) for zero-copy batch Rust climate & terrain noise evaluation on MC 26.1–26.3, and fixed package-private `PalettedContainer.Data` record field reflection across `OxideChunkSectionBridge`, `OxideHeightmapBridge`, `OxidePerlinBridge`, and `OxideWorldOcclusion`.
+- **Full Minecraft 26.4+ Bytecode Support (Live-Verified on MC 26.4.1 + Fabric 0.20.1 + Java 25)**:
+  - **Fixed MC 26.4+ `LevelChunkSection.fluidCount` Invariant (`RustChunkSectionCountsV2Mixin` + ABI v8 packed 4-field counting)**: Extended `oxidemc_count_section_blocks_from_bitstorage` backwards-compatibly to pack `non_empty_fluids` in bits `48..63` so MC 26.4+ sets all four `nonEmptyBlockCount`, `fluidCount`, `tickingBlockCount`, and `tickingFluidCount` fields bit-exact while keeping MC 26.1–26.3 100% compatible.
+  - **Added `RustBiomeVoronoiV2Mixin`**: Zero-allocation Rust Voronoi biome zoom for MC 26.4+'s new `BiomeManager.getBiome(int, int, int)` + `NoiseBiomeResolver`.
+  - **Added `RustEntityOcclusionV2Mixin`**: Supports MC 26.4+'s 6-argument `EntityRenderDispatcher.shouldRender(..., float)` alongside 5-argument MC 26.1–26.3.
+  - **Updated `RustHeightmapMixin` & `OxideHeightmapBridge`**: Supports both `Heightmap.setFirstAvailable(int, int, int)` (MC 26.1–26.3) and `Heightmap.setHeight(int, int, int)` (MC 26.4+).
+  - Gracefully suppresses non-matching version variants and MC 26.1–26.3 double-precision noise mixins when MC 26.4+'s `GradientNoise` engine is detected (`11 enabled, 0 skipped` on MC 26.4.1).
+
+### Forge & NeoForge Headless Support + CurseForge Browser & Modpacks
+- **Full Forge & NeoForge Launch Pipeline (`oxidemc-core::loaders` + `minecraft.rs`)**:
+  - Added headless Forge & NeoForge installer extraction, Maven library resolution, SHA-1 cached Java processor execution, and launch argument assembly (live-verified on both NeoForge 26.4.1 and Forge 26.4.1).
+  - Fixed NeoForge Maven version prefix resolution for 2-segment MC releases (`1.21` → `21.0.`, `26.3` → `26.3.0.`, `26.4` → `26.4.0.`) and extended Java 25 AOT Cache dynamic-loader auto-skip to Forge/NeoForge launchers.
+- **CurseForge Store Integration & `.zip` Modpack Importer (`oxidemc-core::curseforge` + UI)**:
+  - Added a dedicated CurseForge source toggle in the Mod Browser with optional API key configuration in Settings (redacted in logs & crash reports), trusted ForgeCDN allowlist enforcement, and CurseForge `.zip` modpack import support.
+
+### Windows Polish & Cross-Platform Fixes
+- **Eliminated Hidden Console Flash on Windows**: Added `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` to `oxidemc-ui` and `CREATE_NO_WINDOW` flags on Windows update/relaunch/installer child processes.
+- Fixed Windows unit test path-separator assertion in `oxidemc-core::loaders` and cleaned up Windows-only `oxidemc-boost` compiler warnings.
+
 ## [0.11.0] — 2026-12-10
 
 ### Active-First Rust Engine Overhaul (ABI v8 — 52 FFI Symbols & 20 Self-Verifying Mixins)

@@ -161,7 +161,7 @@ public final class OxideMetrics {
             ? "Rust ABI v" + OxideNativeBridge.EXPECTED_ABI_VERSION
             : "Passive";
         String dfu = dfuSkipped ? " • LazyDFU" : "";
-        return "\u00a7aOxideEngine v0.11.0 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + ")";
+        return "\u00a7aOxideEngine v0.12.0 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + ")";
     }
 
     public static String hudDetails() {

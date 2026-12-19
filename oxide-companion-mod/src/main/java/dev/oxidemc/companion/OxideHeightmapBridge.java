@@ -88,7 +88,13 @@ public final class OxideHeightmapBridge {
                 Class<?> hmCls = sampleHeightmap.getClass();
                 fHeightmapIsOpaque = hmCls.getDeclaredField("isOpaque");
                 fHeightmapIsOpaque.setAccessible(true);
-                Method mSet = hmCls.getDeclaredMethod("setFirstAvailable", int.class, int.class, int.class);
+                Method mSet;
+                try {
+                    mSet = hmCls.getDeclaredMethod("setFirstAvailable", int.class, int.class, int.class);
+                } catch (NoSuchMethodException ignored) {
+                    // MC 26.4+ renamed setFirstAvailable(int, int, int) -> setHeight(int, int, int)
+                    mSet = hmCls.getDeclaredMethod("setHeight", int.class, int.class, int.class);
+                }
                 mSet.setAccessible(true);
                 mhSetFirstAvailable = lookup.unreflect(mSet)
                     .asType(MethodType.methodType(void.class, Object.class, int.class, int.class, int.class));

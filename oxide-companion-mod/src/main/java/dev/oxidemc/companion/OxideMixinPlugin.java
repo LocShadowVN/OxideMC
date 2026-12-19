@@ -27,6 +27,7 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
     private static final List<String> SKIPPED = Collections.synchronizedList(new ArrayList<>());
     private static volatile String lastLoadError;
     private static volatile boolean loggedLoadError;
+    private static volatile Boolean mc264FloatNoise;
 
     private boolean globalEnabled = true;
 
@@ -53,7 +54,8 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         String rejectReason = switch (shortName) {
             case "LazyDataFixerMixin" -> checkLazyDfu(targetClassName);
             case "RustBitStorageMixin" -> checkBitStorage(targetClassName);
-            case "RustChunkSectionCountsMixin" -> checkChunkSectionCounts(targetClassName);
+            case "RustChunkSectionCountsMixin" -> checkChunkSectionCounts(targetClassName, false);
+            case "RustChunkSectionCountsV2Mixin" -> checkChunkSectionCounts(targetClassName, true);
             case "RustHeightmapMixin" -> checkHeightmap(targetClassName);
             case "RustDataLayerMixin" -> checkDataLayer(targetClassName);
             case "RustPerlinNoiseMixin" -> checkPerlinNoise(targetClassName, false);
@@ -64,8 +66,10 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
             case "RustBlendedNoiseMixin" -> checkBlendedNoise(targetClassName);
             case "RustPerlinSimplexNoiseMixin" -> checkPerlinSimplex(targetClassName);
             case "RustSimplexNoiseMixin" -> checkSingleSimplex(targetClassName);
-            case "RustBiomeVoronoiMixin" -> checkBiomeVoronoi(targetClassName);
-            case "RustEntityOcclusionMixin" -> checkEntityOcclusion(targetClassName);
+            case "RustBiomeVoronoiMixin" -> checkBiomeVoronoi(targetClassName, false);
+            case "RustBiomeVoronoiV2Mixin" -> checkBiomeVoronoi(targetClassName, true);
+            case "RustEntityOcclusionMixin" -> checkEntityOcclusion(targetClassName, false);
+            case "RustEntityOcclusionV2Mixin" -> checkEntityOcclusion(targetClassName, true);
             case "RustBlockEntityOcclusionMixin" -> checkBlockEntityOcclusion(targetClassName, 3);
             case "RustBlockEntityOcclusionV2Mixin" -> checkBlockEntityOcclusion(targetClassName, 4);
             case "RustBlockEntityOcclusionV3Mixin" -> checkBlockEntityOcclusion(targetClassName, 5);
@@ -131,16 +135,21 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         return null;
     }
 
-    private String checkChunkSectionCounts(String target) {
+    private String checkChunkSectionCounts(String target, boolean v2FluidField) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.chunksection", "true"))) {
-            return "disabled";
+            return v2FluidField ? "" : "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return "no-native-lib";
+            return v2FluidField ? "" : "no-native-lib";
         }
         ClassNode cn = loadNode(target);
         if (cn == null) {
-            return loadFailReason();
+            return v2FluidField ? "" : loadFailReason();
+        }
+        boolean hasFluidCount = hasField(cn, "fluidCount", "S");
+        if (v2FluidField != hasFluidCount) {
+            // Version-specific variant for MC 26.1-26.3 vs MC 26.4+ — silently skip non-matching variant
+            return "";
         }
         if (!hasMethod(cn, "recalcBlockCounts", "()V")) {
             return "no-method:recalcBlockCounts";
@@ -168,8 +177,8 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         if (!hasMethod(cn, "primeHeightmaps", "(Lnet/minecraft/world/level/chunk/ChunkAccess;Ljava/util/Set;)V")) {
             return "no-method:primeHeightmaps";
         }
-        if (!hasMethod(cn, "setFirstAvailable", "(III)V")) {
-            return "no-method:setFirstAvailable";
+        if (!hasMethod(cn, "setFirstAvailable", "(III)V") && !hasMethod(cn, "setHeight", "(III)V")) {
+            return "no-method:setFirstAvailable/setHeight";
         }
         if (!hasField(cn, "isOpaque", "Ljava/util/function/Predicate;")) {
             return "no-field:isOpaque";
@@ -200,6 +209,16 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         return null;
     }
 
+    private static boolean isMc264FloatNoise() {
+        Boolean cached = mc264FloatNoise;
+        if (cached != null) {
+            return cached.booleanValue();
+        }
+        boolean detected = loadNode("net.minecraft.world.level.levelgen.synth.GradientNoise") != null;
+        mc264FloatNoise = Boolean.valueOf(detected);
+        return detected;
+    }
+
     private String checkSingleSimplex(String target) {
         if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.noise", "true"))) {
             return "disabled";
@@ -209,13 +228,13 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         }
         ClassNode cn = loadNode(target);
         if (cn == null) {
-            return loadFailReason();
+            return isMc264FloatNoise() ? "" : loadFailReason();
         }
         if (!hasMethod(cn, "getValue", "(DD)D") || !hasMethod(cn, "getValue", "(DDD)D")) {
-            return "no-method:getValue";
+            return isMc264FloatNoise() ? "" : "no-method:getValue";
         }
         if (!hasField(cn, "p", "[I")) {
-            return "no-field:p";
+            return isMc264FloatNoise() ? "" : "no-field:p";
         }
         return null;
     }
@@ -229,18 +248,17 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         }
         ClassNode cn = loadNode(target);
         if (cn == null) {
-            return sixArgOverload ? "" : loadFailReason();
+            return (sixArgOverload || isMc264FloatNoise()) ? "" : loadFailReason();
         }
         String desc = sixArgOverload ? "(DDDDDZ)D" : "(DDD)D";
         if (!hasMethod(cn, "getValue", desc)) {
-            // 6-arg overload was deprecated & removed in newer MC builds — don't report as skipped
-            return sixArgOverload ? "" : "no-method:getValue";
+            return (sixArgOverload || isMc264FloatNoise()) ? "" : "no-method:getValue";
         }
         if (!hasFieldName(cn, "noiseLevels")
             || !hasFieldName(cn, "amplitudes")
             || !hasField(cn, "lowestFreqInputFactor", "D")
             || !hasField(cn, "lowestFreqValueFactor", "D")) {
-            return sixArgOverload ? "" : "no-field:perlin";
+            return (sixArgOverload || isMc264FloatNoise()) ? "" : "no-field:perlin";
         }
         return null;
     }
@@ -254,13 +272,13 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         }
         ClassNode cn = loadNode(target);
         if (cn == null) {
-            return loadFailReason();
+            return isMc264FloatNoise() ? "" : loadFailReason();
         }
         if (!hasMethod(cn, "getValue", "(DDD)D")) {
-            return "no-method:getValue";
+            return isMc264FloatNoise() ? "" : "no-method:getValue";
         }
         if (!hasFieldName(cn, "first") || !hasFieldName(cn, "second") || !hasField(cn, "valueFactor", "D")) {
-            return "no-field:first/second/valueFactor";
+            return isMc264FloatNoise() ? "" : "no-field:first/second/valueFactor";
         }
         return null;
     }
@@ -274,15 +292,15 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         }
         ClassNode cn = loadNode(target);
         if (cn == null) {
-            return loadFailReason();
+            return isMc264FloatNoise() ? "" : loadFailReason();
         }
         if (!hasMethod(cn, "fillArray", "([DLnet/minecraft/world/level/levelgen/DensityFunction$ContextProvider;)V")) {
-            return "no-method:fillArray";
+            return isMc264FloatNoise() ? "" : "no-method:fillArray";
         }
         if (!hasField(cn, "noise", "Lnet/minecraft/world/level/levelgen/DensityFunction$NoiseHolder;")
             || !hasField(cn, "xzScale", "D")
             || !hasField(cn, "yScale", "D")) {
-            return "no-field:noise/scales";
+            return isMc264FloatNoise() ? "" : "no-field:noise/scales";
         }
         return null;
     }
@@ -296,10 +314,10 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         }
         ClassNode cn = loadNode(target);
         if (cn == null) {
-            return loadFailReason();
+            return isMc264FloatNoise() ? "" : loadFailReason();
         }
         if (!hasMethod(cn, "fillArray", "([DLnet/minecraft/world/level/levelgen/DensityFunction$ContextProvider;)V")) {
-            return "no-method:fillArray";
+            return isMc264FloatNoise() ? "" : "no-method:fillArray";
         }
         if (!hasField(cn, "shiftX", "Lnet/minecraft/world/level/levelgen/DensityFunction;")
             || !hasField(cn, "shiftY", "Lnet/minecraft/world/level/levelgen/DensityFunction;")
@@ -307,7 +325,7 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
             || !hasField(cn, "noise", "Lnet/minecraft/world/level/levelgen/DensityFunction$NoiseHolder;")
             || !hasField(cn, "xzScale", "D")
             || !hasField(cn, "yScale", "D")) {
-            return "no-field:shift/noise/scales";
+            return isMc264FloatNoise() ? "" : "no-field:shift/noise/scales";
         }
         return null;
     }
@@ -321,14 +339,14 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         }
         ClassNode cn = loadNode(target);
         if (cn == null) {
-            return loadFailReason();
+            return isMc264FloatNoise() ? "" : loadFailReason();
         }
         if (!hasMethod(
             cn,
             "compute",
             "(Lnet/minecraft/world/level/levelgen/DensityFunction$FunctionContext;)D"
         )) {
-            return "no-method:compute";
+            return isMc264FloatNoise() ? "" : "no-method:compute";
         }
         if (!hasFieldName(cn, "mainNoise")
             || !hasFieldName(cn, "minLimitNoise")
@@ -338,7 +356,7 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
             || !hasField(cn, "xzFactor", "D")
             || !hasField(cn, "yFactor", "D")
             || !hasField(cn, "smearScaleMultiplier", "D")) {
-            return "no-field:blended";
+            return isMc264FloatNoise() ? "" : "no-field:blended";
         }
         return null;
     }
@@ -352,45 +370,50 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         }
         ClassNode cn = loadNode(target);
         if (cn == null) {
-            return loadFailReason();
+            return isMc264FloatNoise() ? "" : loadFailReason();
         }
         if (!hasMethod(cn, "getValue", "(DDZ)D")) {
-            return "no-method:getValue";
+            return isMc264FloatNoise() ? "" : "no-method:getValue";
         }
         if (!hasFieldName(cn, "noiseLevels")
             || !hasField(cn, "highestFreqInputFactor", "D")
             || !hasField(cn, "highestFreqValueFactor", "D")) {
-            return "no-field:perlinSimplex";
+            return isMc264FloatNoise() ? "" : "no-field:perlinSimplex";
         }
         return null;
     }
 
-    private String checkBiomeVoronoi(String target) {
+    private String checkBiomeVoronoi(String target, boolean v2IntCoords) {
         String mode = System.getProperty("oxidemc.mixin.biome", "true");
         if ("false".equalsIgnoreCase(mode)) {
-            return "disabled";
+            return v2IntCoords ? "" : "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return "no-native-lib";
+            return v2IntCoords ? "" : "no-native-lib";
+        }
+        ClassNode cn = loadNode(target);
+        if (cn == null) {
+            return v2IntCoords ? "" : loadFailReason();
+        }
+        boolean hasV2 = hasMethod(cn, "getBiome", "(III)Lnet/minecraft/core/Holder;")
+            && hasField(cn, "noiseBiomeSource", "Lnet/minecraft/world/level/biome/NoiseBiomeResolver;");
+        boolean hasV1 = hasMethod(cn, "getBiome", "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;");
+        if (v2IntCoords) {
+            if (!hasV2) {
+                return hasV1 ? "" : "no-method:getBiome(III)";
+            }
+        } else {
+            if (!hasV1) {
+                return hasV2 ? "" : "no-method:getBiome";
+            }
+        }
+        if (!hasFieldName(cn, "noiseBiomeSource") || !hasField(cn, "biomeZoomSeed", "J")) {
+            return "no-field:biome";
         }
         // Only yield to Lithium if the user explicitly opts out via -Doxidemc.mixin.biome=yield;
         // default priority=1200 weaves cleanly on top of Lithium's BiomeManager without conflict.
         if ("yield".equalsIgnoreCase(mode) && isModLoaded("lithium")) {
             return "yield:lithium";
-        }
-        ClassNode cn = loadNode(target);
-        if (cn == null) {
-            return loadFailReason();
-        }
-        if (!hasMethod(
-            cn,
-            "getBiome",
-            "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;"
-        )) {
-            return "no-method:getBiome";
-        }
-        if (!hasFieldName(cn, "noiseBiomeSource") || !hasField(cn, "biomeZoomSeed", "J")) {
-            return "no-field:biome";
         }
         return null;
     }
@@ -410,27 +433,26 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         return null;
     }
 
-    private String checkEntityOcclusion(String target) {
+    private String checkEntityOcclusion(String target, boolean sixArgOverload) {
         String mode = System.getProperty("oxidemc.mixin.occlusion", "true");
         if ("false".equalsIgnoreCase(mode)) {
-            return "disabled";
+            return sixArgOverload ? "" : "disabled";
         }
         if (!hasNativeLibConfigured()) {
-            return "no-native-lib";
-        }
-        if (!"force".equalsIgnoreCase(mode) && isModLoaded("entityculling")) {
-            return "yield:entityculling";
+            return sixArgOverload ? "" : "no-native-lib";
         }
         ClassNode cn = loadNode(target);
         if (cn == null) {
-            return loadFailReason();
+            return sixArgOverload ? "" : loadFailReason();
         }
-        if (!hasMethod(
-            cn,
-            "shouldRender",
-            "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDD)Z"
-        )) {
-            return "no-method:shouldRender";
+        String exactDesc = sixArgOverload
+            ? "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDDF)Z"
+            : "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDD)Z";
+        if (!hasMethod(cn, "shouldRender", exactDesc)) {
+            return "";
+        }
+        if (!"force".equalsIgnoreCase(mode) && isModLoaded("entityculling")) {
+            return "yield:entityculling";
         }
         return null;
     }
@@ -576,6 +598,7 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
     public static boolean needsWorldOcclusionScanner() {
         synchronized (ENABLED) {
             return ENABLED.contains("RustEntityOcclusionMixin")
+                || ENABLED.contains("RustEntityOcclusionV2Mixin")
                 || ENABLED.contains("RustBlockEntityOcclusionMixin")
                 || ENABLED.contains("RustBlockEntityOcclusionV2Mixin")
                 || ENABLED.contains("RustBlockEntityOcclusionV3Mixin")

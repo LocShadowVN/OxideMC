@@ -166,6 +166,24 @@ pub fn maven_coord_to_path(coord: &str) -> CoreResult<String> {
     Ok(format!("{group_path}/{artifact}/{version}/{filename}"))
 }
 
+/// Compute the exact NeoForge Maven version prefix for a Minecraft release version.
+///
+/// NeoForge maps `1.Y` -> `Y.0.`, `1.Y.Z` -> `Y.Z.`, `YY.M` -> `YY.M.0.`, and `YY.M.P` -> `YY.M.P.`.
+pub fn neoforge_version_prefix(mc_version: &str) -> String {
+    let trimmed = mc_version.trim();
+    if let Some(rest) = trimmed.strip_prefix("1.") {
+        if rest.contains('.') {
+            format!("{rest}.")
+        } else {
+            format!("{rest}.0.")
+        }
+    } else if !trimmed.contains('-') && trimmed.matches('.').count() == 1 {
+        format!("{trimmed}.0.")
+    } else {
+        format!("{trimmed}.")
+    }
+}
+
 /// Fetch available loader versions for a given Minecraft version.
 pub async fn fetch_loader_versions(
     http: &Client,
@@ -218,20 +236,13 @@ pub async fn fetch_loader_versions(
                 .error_for_status()?
                 .json()
                 .await?;
-            let prefix = if let Some(rest) = mc_version.strip_prefix("1.") {
-                format!("{rest}.")
-            } else {
-                format!("{mc_version}.")
-            };
+            let prefix = neoforge_version_prefix(mc_version);
             let mut filtered: Vec<String> = resp
                 .versions
                 .iter()
                 .filter(|v| v.starts_with(&prefix))
                 .cloned()
                 .collect();
-            if filtered.is_empty() {
-                filtered = resp.versions;
-            }
             filtered.reverse();
             Ok(filtered.into_iter().take(20).collect())
         }
@@ -907,6 +918,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn computes_exact_neoforge_version_prefixes() {
+        assert_eq!(neoforge_version_prefix("1.20.4"), "20.4.");
+        assert_eq!(neoforge_version_prefix("1.21"), "21.0.");
+        assert_eq!(neoforge_version_prefix("1.21.1"), "21.1.");
+        assert_eq!(neoforge_version_prefix("1.21.11"), "21.11.");
+        assert_eq!(neoforge_version_prefix("26.1"), "26.1.0.");
+        assert_eq!(neoforge_version_prefix("26.1.2"), "26.1.2.");
+        assert_eq!(neoforge_version_prefix("26.3"), "26.3.0.");
+        assert_eq!(neoforge_version_prefix("26.4"), "26.4.0.");
+        assert_eq!(neoforge_version_prefix("26.4.1"), "26.4.1.");
+    }
+
+    #[test]
     fn converts_maven_coordinates() {
         assert_eq!(
             maven_coord_to_path("net.fabricmc:fabric-loader:0.16.10").unwrap(),
@@ -941,9 +965,15 @@ mod tests {
             "abcdef1234"
         );
         assert_eq!(
-            substitute_installer_token("[net.neoforged:neoform:1.21.1:mappings@txt]", &vars, &libs)
-                .unwrap(),
-            "/tmp/oxide-libs/net/neoforged/neoform/1.21.1/neoform-1.21.1-mappings.txt"
+            PathBuf::from(
+                substitute_installer_token(
+                    "[net.neoforged:neoform:1.21.1:mappings@txt]",
+                    &vars,
+                    &libs
+                )
+                .unwrap()
+            ),
+            libs.join("net/neoforged/neoform/1.21.1/neoform-1.21.1-mappings.txt")
         );
 
         let ver: InstallerVersionJson = serde_json::from_str(

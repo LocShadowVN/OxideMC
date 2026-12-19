@@ -772,7 +772,8 @@ pub unsafe extern "C" fn oxidemc_world_set_section_from_bitstorage(
 }
 
 /// Count `(non_empty, ticking_blocks, ticking_fluids)` across a 16³ section directly from `SimpleBitStorage`.
-/// Packs result as `non_empty | (ticking_blocks << 16) | (ticking_fluids << 32)`, or `u64::MAX` on error.
+/// Packs result as `non_empty_legacy | (ticking_blocks << 16) | (ticking_fluids << 32) | (non_empty_fluids << 48)`,
+/// or `u64::MAX` on error.
 ///
 /// # Safety
 /// `words` must point to `word_len` `u64`s and `palette_flags` to `palette_len` `u8`s.
@@ -796,8 +797,11 @@ pub unsafe extern "C" fn oxidemc_count_section_blocks_from_bitstorage(
     let w = unsafe { slice::from_raw_parts(words, word_len) };
     let flags = unsafe { slice::from_raw_parts(palette_flags, palette_len) };
     match count_section_blocks_from_bitstorage(w, bits, flags) {
-        Some([non_empty, tick_blk, tick_fld]) => {
-            (non_empty as u64) | ((tick_blk as u64) << 16) | ((tick_fld as u64) << 32)
+        Some([non_empty, tick_blk, tick_fld, non_empty_fld]) => {
+            (non_empty as u64)
+                | ((tick_blk as u64) << 16)
+                | ((tick_fld as u64) << 32)
+                | ((non_empty_fld as u64) << 48)
         }
         None => u64::MAX,
     }

@@ -8,6 +8,7 @@
     "LazyDataFixerMixin",
     "RustBitStorageMixin",
     "RustChunkSectionCountsMixin",
+    "RustChunkSectionCountsV2Mixin",
     "RustHeightmapMixin",
     "RustDataLayerMixin",
     "RustPerlinNoiseMixin",
@@ -18,10 +19,12 @@
     "RustBlendedNoiseMixin",
     "RustPerlinSimplexNoiseMixin",
     "RustSimplexNoiseMixin",
-    "RustBiomeVoronoiMixin"
+    "RustBiomeVoronoiMixin",
+    "RustBiomeVoronoiV2Mixin"
   ],
   "client": [
     "RustEntityOcclusionMixin",
+    "RustEntityOcclusionV2Mixin",
     "RustBlockEntityOcclusionMixin",
     "RustBlockEntityOcclusionV2Mixin",
     "RustBlockEntityOcclusionV3Mixin",

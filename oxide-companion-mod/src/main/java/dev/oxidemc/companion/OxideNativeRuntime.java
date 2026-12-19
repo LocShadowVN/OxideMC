@@ -291,6 +291,7 @@ public final class OxideNativeRuntime {
 
         double ms = (System.nanoTime() - t0) / 1_000_000.0;
         return String.format(
+            java.util.Locale.ROOT,
             "ABI v%d verified in %.2f ms (morton=%d, greedy=1536->%d, BitStorage+SectionCount+Heightmap=OK, DataLayer+Zlib=OK, Blended40+Simplex3D+Voronoi=OK)",
             abi, ms, morton, quadCount
         );

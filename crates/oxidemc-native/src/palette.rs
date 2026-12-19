@@ -209,13 +209,16 @@ pub const FLAG_TICKING_BLOCK: u8 = 2;
 pub const FLAG_TICKING_FLUID: u8 = 4;
 pub const FLAG_NON_EMPTY_FLUID: u8 = 8;
 
-/// Count `(non_empty_blocks, ticking_blocks, ticking_fluids)` across all 4096 voxels of a
+/// Count `(non_empty_legacy, ticking_blocks, ticking_fluids, non_empty_fluids)` across all 4096 voxels of a
 /// `LevelChunkSection` directly from `SimpleBitStorage` + tiny per-palette flags table (~0.9 µs).
+///
+/// - `non_empty_legacy` = `count(FLAG_NON_EMPTY) + count(FLAG_NON_EMPTY_FLUID)` (MC 26.1–26.3 invariant)
+/// - `non_empty_fluids` = `count(FLAG_NON_EMPTY_FLUID)` (MC 26.4+ `fluidCount`; pure non-air blocks = `non_empty_legacy - non_empty_fluids`)
 pub fn count_section_blocks_from_bitstorage(
     words: &[u64],
     bits: u32,
     palette_flags: &[u8],
-) -> Option<[u16; 3]> {
+) -> Option<[u16; 4]> {
     if bits == 0 || bits > 16 || palette_flags.is_empty() {
         return None;
     }
@@ -229,6 +232,7 @@ pub fn count_section_blocks_from_bitstorage(
     let mut non_empty = 0u16;
     let mut ticking_blocks = 0u16;
     let mut ticking_fluids = 0u16;
+    let mut non_empty_fluids = 0u16;
     let mut idx = 0usize;
 
     for &word in words.iter().take(needed) {
@@ -239,15 +243,16 @@ pub fn count_section_blocks_from_bitstorage(
             w >>= bits;
             if p_idx < pal_len {
                 let flags = palette_flags[p_idx];
-                non_empty += u16::from((flags & FLAG_NON_EMPTY) != 0)
-                    + u16::from((flags & FLAG_NON_EMPTY_FLUID) != 0);
+                let is_fluid = u16::from((flags & FLAG_NON_EMPTY_FLUID) != 0);
+                non_empty += u16::from((flags & FLAG_NON_EMPTY) != 0) + is_fluid;
+                non_empty_fluids += is_fluid;
                 ticking_blocks += u16::from((flags & FLAG_TICKING_BLOCK) != 0);
                 ticking_fluids += u16::from((flags & FLAG_TICKING_FLUID) != 0);
             }
             idx += 1;
         }
     }
-    Some([non_empty, ticking_blocks, ticking_fluids])
+    Some([non_empty, ticking_blocks, ticking_fluids, non_empty_fluids])
 }
 
 /// Compute local heightmap (`0` = empty column, `1..=16` = `max_y + 1`) for all 256 `(x, z)` columns
@@ -426,10 +431,12 @@ mod tests {
             0u8,
             FLAG_NON_EMPTY,
             FLAG_NON_EMPTY | FLAG_TICKING_BLOCK,
-            FLAG_NON_EMPTY | FLAG_TICKING_FLUID,
+            FLAG_NON_EMPTY | FLAG_NON_EMPTY_FLUID | FLAG_TICKING_FLUID,
         ];
         let counts = count_section_blocks_from_bitstorage(&words, 4, &flags).unwrap();
-        assert_eq!(counts, [4 * 256 + 2, 1, 1]);
+        // Legacy non_empty includes +1 for FLAG_NON_EMPTY_FLUID; pure MC 26.4+ non_empty = counts[0] - counts[3]
+        assert_eq!(counts, [4 * 256 + 3, 1, 1, 1]);
+        assert_eq!(counts[0] - counts[3], 4 * 256 + 2);
 
         let mut heights = [0u8; 256];
         let solid_mask = [0u8, 1u8, 1u8, 0u8];
