@@ -1,4 +1,4 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 use crate::hardware::GpuVendor;
 use crate::hardware::HardwareProfile;
 use oxidemc_core::config::Language;
