@@ -65,6 +65,58 @@ public final class RealMinecraftBytecodeCompatTest {
         return false;
     }
 
+    private static String findMethodInHierarchy(ZipFile jar, ClassNode cn, String name, String desc, Set<String> visited) throws Exception {
+        if (cn == null) {
+            return null;
+        }
+        List<String> parents = new ArrayList<>();
+        if (cn.superName != null) {
+            parents.add(cn.superName);
+        }
+        if (cn.interfaces != null) {
+            parents.addAll(cn.interfaces);
+        }
+        for (String parentInternal : parents) {
+            if (!visited.add(parentInternal)) {
+                continue;
+            }
+            ClassNode p = readClass(jar, parentInternal.replace('/', '.'));
+            if (p == null) {
+                continue;
+            }
+            if (hasMethod(p, name, desc)) {
+                return parentInternal.replace('/', '.');
+            }
+            String deeper = findMethodInHierarchy(jar, p, name, desc, visited);
+            if (deeper != null) {
+                return deeper;
+            }
+        }
+        return null;
+    }
+
+    private static String describeMethodMismatch(ZipFile jar, ClassNode target, String name, String desc) throws Exception {
+        List<String> sameName = new ArrayList<>();
+        if (target.methods != null) {
+            for (MethodNode m : target.methods) {
+                if (name.equals(m.name)) {
+                    sameName.add(m.name + m.desc);
+                }
+            }
+        }
+        String inheritedFrom = findMethodInHierarchy(jar, target, name, desc, new HashSet<>());
+        StringBuilder sb = new StringBuilder();
+        if (!sameName.isEmpty()) {
+            sb.append(" [declared same-name: ").append(sameName).append(']');
+        } else {
+            sb.append(" [not declared directly on target]");
+        }
+        if (inheritedFrom != null) {
+            sb.append(" [inherited from: ").append(inheritedFrom).append(']');
+        }
+        return sb.toString();
+    }
+
     private static boolean hasField(ClassNode cn, String name, String desc) {
         if (cn == null || cn.fields == null) {
             return false;
@@ -271,8 +323,10 @@ public final class RealMinecraftBytecodeCompatTest {
         System.out.println("[BytecodeCompat] Loaded " + specs.size() + " Mixin classes + valid PNG icon from " + companionPath);
 
         int totalChecks = 0;
+        List<String> failures = new ArrayList<>();
         for (int a = 1; a < args.length; a++) {
             String mcJarPath = args[a];
+            int jarFailures = 0;
             try (ZipFile mcJar = new ZipFile(mcJarPath)) {
                 Set<String> vanillaEnabled = new HashSet<>();
                 Set<String> lithiumEnabled = new HashSet<>();
@@ -280,29 +334,35 @@ public final class RealMinecraftBytecodeCompatTest {
                     boolean enVanilla = wouldEnable(spec, mcJar, false, false, false);
                     boolean enLithium = wouldEnable(spec, mcJar, true, false, false);
                     if (enLithium && (spec.shortName.equals("RustChunkSectionCountsMixin") || spec.shortName.equals("RustChunkSectionCountsV2Mixin"))) {
-                        throw new AssertionError("FATAL: " + spec.shortName + " enabled alongside Lithium on " + mcJarPath);
+                        failures.add("FATAL: " + spec.shortName + " enabled alongside Lithium on " + mcJarPath);
+                        jarFailures++;
                     }
                     if (enVanilla) {
                         vanillaEnabled.add(spec.shortName);
                         ClassNode target = readClass(mcJar, spec.targets.get(0));
                         if (target == null) {
-                            throw new AssertionError(mcJarPath + ": missing target class " + spec.targets.get(0));
+                            failures.add(mcJarPath + ": missing target class " + spec.targets.get(0));
+                            jarFailures++;
+                            continue;
                         }
                         for (String[] f : spec.shadowFields) {
                             if (!hasField(target, f[0], f[1])) {
-                                throw new AssertionError(
+                                failures.add(
                                     mcJarPath + ": " + spec.shortName + " @Shadow field mismatch: "
                                         + f[0] + " " + f[1] + " on " + spec.targets.get(0)
                                 );
+                                jarFailures++;
                             }
                             totalChecks++;
                         }
                         for (String[] m : spec.injectMethods) {
                             if (!hasMethod(target, m[0], m[1])) {
-                                throw new AssertionError(
+                                failures.add(
                                     mcJarPath + ": " + spec.shortName + " @Inject method mismatch: "
                                         + m[0] + m[1] + " on " + spec.targets.get(0)
+                                        + describeMethodMismatch(mcJar, target, m[0], m[1])
                                 );
+                                jarFailures++;
                             }
                             totalChecks++;
                         }
@@ -313,14 +373,21 @@ public final class RealMinecraftBytecodeCompatTest {
                     totalChecks++;
                 }
                 if (vanillaEnabled.contains("RustBiomeVoronoiMixin") && vanillaEnabled.contains("RustBiomeVoronoiV2Mixin")) {
-                    throw new AssertionError(mcJarPath + ": double-hooked both Voronoi mixins!");
+                    failures.add(mcJarPath + ": double-hooked both Voronoi mixins!");
+                    jarFailures++;
                 }
                 System.out.println(
-                    "[BytecodeCompat] PASS " + mcJarPath
+                    "[BytecodeCompat] " + (jarFailures == 0 ? "PASS " : "FAIL(" + jarFailures + ") ") + mcJarPath
                         + " | vanilla=" + vanillaEnabled.size() + " enabled"
                         + " | +lithium=" + lithiumEnabled.size() + " enabled " + lithiumEnabled
                 );
             }
+        }
+        if (!failures.isEmpty()) {
+            for (String msg : failures) {
+                System.err.println("[BytecodeCompat] MISMATCH: " + msg);
+            }
+            throw new AssertionError("Real MC bytecode check failed with " + failures.size() + " mismatch(es)");
         }
         System.out.println("[BytecodeCompat] ALL " + (args.length - 1) + " REAL MC JARS VERIFIED (" + totalChecks + " descriptor & policy checks PASS)!");
     }
