@@ -92,3 +92,176 @@ jobs:
         run: |
           sh oxide-companion-mod/build.sh --test "$PWD/target/release/liboxidemc_native.so"
           ls -lh oxide-companion-mod/build/oxide-companion.jar
+
+  massive-stress-tests:
+    name: Massive 1.87M+ Compatibility & Stress Suite
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux GUI system headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libasound2-dev libfontconfig1-dev
+      - name: Run 1.55M+ native kernel parity & fuzz assertions (release)
+        run: cargo test --release --locked -p oxidemc-native --test million_case_stress -- --ignored --nocapture
+      - name: Run 320k+ launcher security, loader, crash & preflight matrix (release)
+        run: cargo test --release --locked -p oxidemc-core --test massive_launcher_matrix -- --ignored --nocapture
+
+  real-mc-compatibility-matrix:
+    name: Real MC 26.1–26.4.1 Bytecode, 500k FFM & Headless Lithium Server
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Build Rust oxidemc-native release & oxide-companion.jar
+        run: |
+          cargo build --release -p oxidemc-native --locked
+          sh oxide-companion-mod/build.sh
+      - name: Run 500,000 live concurrent Java 25 <-> Rust FFM crossings
+        run: |
+          mkdir -p oxide-companion-mod/build/test-classes
+          javac --release 22 -cp "oxide-companion-mod/build/stubs:oxide-companion-mod/build/classes" \
+            -d oxide-companion-mod/build/test-classes \
+            oxide-companion-mod/test/OxideBridgeIntegrationTest.java
+          java --enable-native-access=ALL-UNNAMED \
+            -cp "oxide-companion-mod/build/stubs:oxide-companion-mod/build/classes:oxide-companion-mod/build/test-classes" \
+            OxideBridgeIntegrationTest "$PWD/target/release/liboxidemc_native.so" --stress
+      - name: Verify @Shadow & @Inject exact descriptors against real Mojang MC 26.1–26.4.1 JARs
+        run: |
+          set -eu
+          mkdir -p /tmp/mc-compat/jars /tmp/mc-compat/asm
+          python3 - <<'PY'
+          import json, os, urllib.request
+          manifest = json.loads(urllib.request.urlopen("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", timeout=30).read())
+          by_id = {v["id"]: v["url"] for v in manifest["versions"]}
+          targets = ["26.1", "26.1.2", "26.2", "26.3", "26.4", "26.4.1"]
+          found = []
+          for ver in targets:
+              if ver not in by_id:
+                  print(f"SKIP missing Mojang version {ver}")
+                  continue
+              meta = json.loads(urllib.request.urlopen(by_id[ver], timeout=30).read())
+              url = meta["downloads"]["client"]["url"]
+              out = f"/tmp/mc-compat/jars/mc-{ver}.jar"
+              print(f"Downloading {ver} -> {out}")
+              urllib.request.urlretrieve(url, out)
+              found.append(out)
+          if not found:
+              raise SystemExit("No Mojang target versions downloaded!")
+          open("/tmp/mc-compat/jar_list.txt", "w").write("\n".join(found))
+          PY
+          curl -fsSL "https://repo1.maven.org/maven2/org/ow2/asm/asm/9.8/asm-9.8.jar" -o /tmp/mc-compat/asm/asm.jar
+          curl -fsSL "https://repo1.maven.org/maven2/org/ow2/asm/asm-tree/9.8/asm-tree-9.8.jar" -o /tmp/mc-compat/asm/asm-tree.jar
+          javac --release 22 -cp "/tmp/mc-compat/asm/asm.jar:/tmp/mc-compat/asm/asm-tree.jar" \
+            -d /tmp/mc-compat/asm oxide-companion-mod/test/RealMinecraftBytecodeCompatTest.java
+          JARS=$(tr '\n' ' ' < /tmp/mc-compat/jar_list.txt)
+          java -cp "/tmp/mc-compat/asm:/tmp/mc-compat/asm/asm.jar:/tmp/mc-compat/asm/asm-tree.jar" \
+            RealMinecraftBytecodeCompatTest oxide-companion-mod/build/oxide-companion.jar $JARS
+      - name: Run real headless MC 26.3 Fabric Server + Lithium + FerriteCore + Fabric API + OxideCompanion
+        run: |
+          set -eu
+          SRV="/tmp/mc263-srv"
+          mkdir -p "$SRV/mods"
+          python3 - <<'PY'
+          import json, urllib.request, zipfile
+
+          def fetch_json(url):
+              req = urllib.request.Request(url, headers={"User-Agent": "OxideMC-CI/0.13.0"})
+              return json.loads(urllib.request.urlopen(req, timeout=30).read())
+
+          def dl(url, path):
+              req = urllib.request.Request(url, headers={"User-Agent": "OxideMC-CI/0.13.0"})
+              with urllib.request.urlopen(req, timeout=60) as r, open(path, "wb") as f:
+                  f.write(r.read())
+
+          # Official MC 26.3 Fabric Server launcher
+          loaders = fetch_json("https://meta.fabricmc.net/v2/versions/loader/26.3")
+          loader_ver = next((e["loader"]["version"] for e in loaders if e["loader"].get("stable")), loaders[0]["loader"]["version"])
+          installers = fetch_json("https://meta.fabricmc.net/v2/versions/installer")
+          inst_ver = next((e["version"] for e in installers if e.get("stable")), installers[0]["version"])
+          launcher_url = f"https://meta.fabricmc.net/v2/versions/loader/26.3/{loader_ver}/{inst_ver}/server/jar"
+          print("Downloading Fabric server launcher:", launcher_url)
+          dl(launcher_url, "/tmp/mc263-srv/fabric-server-launch.jar")
+
+          # Latest compatible Lithium, FerriteCore, Fabric API for MC 26.3 from Modrinth
+          for slug in ["fabric-api", "lithium", "ferrite-core"]:
+              vers = fetch_json(f"https://api.modrinth.com/v2/project/{slug}/version?game_versions=%5B%2226.3%22%5D&loaders=%5B%22fabric%22%5D")
+              primary = next((f for f in vers[0]["files"] if f.get("primary")), vers[0]["files"][0])
+              print(f"Downloading {slug}: {primary['filename']}")
+              dl(primary["url"], f"/tmp/mc263-srv/mods/{primary['filename']}")
+
+          # Copy oxide-companion.jar patched to environment="*" ONLY in /tmp for headless server tick test
+          with zipfile.ZipFile("oxide-companion-mod/build/oxide-companion.jar", "r") as zin, \
+               zipfile.ZipFile("/tmp/mc263-srv/mods/oxide-companion.jar", "w") as zout:
+              for item in zin.infolist():
+                  data = zin.read(item.filename)
+                  if item.filename == "fabric.mod.json":
+                      meta = json.loads(data)
+                      meta["environment"] = "*"
+                      meta.pop("entrypoints", None)
+                      data = json.dumps(meta, indent=2).encode("utf-8")
+                  zout.writestr(item, data)
+          PY
+          echo "eula=true" > "$SRV/eula.txt"
+          cat > "$SRV/server.properties" <<'EOF'
+          online-mode=false
+          spawn-protection=0
+          view-distance=4
+          simulation-distance=4
+          max-players=2
+          EOF
+          cd "$SRV"
+          mkfifo "$SRV/stdin.fifo"
+          exec 3<>"$SRV/stdin.fifo"
+          java -Xms512M -Xmx2048M \
+            --enable-native-access=ALL-UNNAMED \
+            -Doxidemc.native.lib="$GITHUB_WORKSPACE/target/release/liboxidemc_native.so" \
+            -jar fabric-server-launch.jar nogui <&3 > "$SRV/server.log" 2>&1 &
+          SRV_PID=$!
+          READY=0
+          for i in $(seq 1 180); do
+            if grep -q "Done (" "$SRV/server.log"; then
+              READY=1
+              break
+            fi
+            if ! kill -0 "$SRV_PID" 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          if [ "$READY" -eq 1 ]; then
+            echo "Server ready! Letting world tick for 5 seconds..."
+            sleep 5
+            echo "stop" >&3
+            for i in $(seq 1 25); do
+              if ! kill -0 "$SRV_PID" 2>/dev/null; then
+                break
+              fi
+              sleep 1
+            done
+            kill "$SRV_PID" 2>/dev/null || true
+            wait "$SRV_PID" || true
+          else
+            kill "$SRV_PID" 2>/dev/null || true
+            wait "$SRV_PID" || true
+          fi
+          exec 3>&-
+          echo "=== SERVER LOG TAIL ==="
+          tail -n 120 "$SRV/server.log"
+          if [ "$READY" -ne 1 ]; then
+            echo "ERROR: MC 26.3 Fabric server never reached 'Done ('!"
+            exit 1
+          fi
+          if grep -Eq "Failed to initialize countsByFlag|InvalidMixinException|MixinApplyError|Exception ticking world" "$SRV/server.log"; then
+            echo "ERROR: Fatal Mixin/Lithium crash detected in server log!"
+            exit 1
+          fi
+          echo "PASS: MC 26.3 Fabric + Lithium + FerriteCore + Fabric API + OxideCompanion ticked cleanly!"

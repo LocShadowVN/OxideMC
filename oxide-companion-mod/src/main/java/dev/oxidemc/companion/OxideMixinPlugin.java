@@ -136,7 +136,8 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
     }
 
     private String checkChunkSectionCounts(String target, boolean v2FluidField) {
-        if ("false".equalsIgnoreCase(System.getProperty("oxidemc.mixin.chunksection", "true"))) {
+        String mode = System.getProperty("oxidemc.mixin.chunksection", "true");
+        if ("false".equalsIgnoreCase(mode)) {
             return v2FluidField ? "" : "disabled";
         }
         if (!hasNativeLibConfigured()) {
@@ -150,6 +151,11 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         if (v2FluidField != hasFluidCount) {
             // Version-specific variant for MC 26.1-26.3 vs MC 26.4+ — silently skip non-matching variant
             return "";
+        }
+        // Cancelling recalcBlockCounts() at HEAD bypasses Lithium's BlockCountingSection counters
+        // and triggers IllegalStateException("Failed to initialize countsByFlag") on the first world tick.
+        if (!"force".equalsIgnoreCase(mode) && isModLoaded("lithium")) {
+            return "yield:lithium";
         }
         if (!hasMethod(cn, "recalcBlockCounts", "()V")) {
             return "no-method:recalcBlockCounts";
@@ -395,16 +401,19 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         if (cn == null) {
             return v2IntCoords ? "" : loadFailReason();
         }
-        boolean hasV2 = hasMethod(cn, "getBiome", "(III)Lnet/minecraft/core/Holder;")
-            && hasField(cn, "noiseBiomeSource", "Lnet/minecraft/world/level/biome/NoiseBiomeResolver;");
+        boolean hasV2 = hasMethod(cn, "getBiome", "(III)Lnet/minecraft/core/Holder;");
         boolean hasV1 = hasMethod(cn, "getBiome", "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;");
         if (v2IntCoords) {
             if (!hasV2) {
                 return hasV1 ? "" : "no-method:getBiome(III)";
             }
         } else {
+            // MC 26.3 exposes both overloads where getBiome(BlockPos) delegates to getBiome(III); prefer V2 only.
+            if (hasV2) {
+                return "";
+            }
             if (!hasV1) {
-                return hasV2 ? "" : "no-method:getBiome";
+                return "no-method:getBiome";
             }
         }
         if (!hasFieldName(cn, "noiseBiomeSource") || !hasField(cn, "biomeZoomSeed", "J")) {

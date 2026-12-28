@@ -1,12 +1,12 @@
 package dev.oxidemc.companion.mixin;
 
 import dev.oxidemc.bridge.OxideFastHandles;
+import dev.oxidemc.companion.OxideBiomeBridge;
 import dev.oxidemc.companion.OxideCompanionMod;
 import dev.oxidemc.companion.OxideMetrics;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeManager;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -20,10 +20,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  */
 @Mixin(targets = "net.minecraft.world.level.biome.BiomeManager", priority = 1200, remap = false)
 public abstract class RustBiomeVoronoiMixin {
-    @Shadow
-    @Final
-    private BiomeManager.NoiseBiomeSource noiseBiomeSource;
-
     @Shadow
     @Final
     private long biomeZoomSeed;
@@ -52,8 +48,11 @@ public abstract class RustBiomeVoronoiMixin {
             int qx = ((bx - 2) >> 2) + ((corner & 4) != 0 ? 1 : 0);
             int qy = ((by - 2) >> 2) + ((corner & 2) != 0 ? 1 : 0);
             int qz = ((bz - 2) >> 2) + ((corner & 1) != 0 ? 1 : 0);
-            OxideMetrics.incVoronoiBiome();
-            cir.setReturnValue(this.noiseBiomeSource.getNoiseBiome(qx, qy, qz));
+            Holder<Biome> biome = OxideBiomeBridge.getNoiseBiome(this, qx, qy, qz);
+            if (biome != null) {
+                OxideMetrics.incVoronoiBiome();
+                cir.setReturnValue(biome);
+            }
         } catch (Throwable ignored) {
             // Fall back cleanly to vanilla Java
         }

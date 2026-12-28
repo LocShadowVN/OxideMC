@@ -13,6 +13,10 @@ use tokio::sync::mpsc;
 /// Complementary to OxideEngine's native Rust Mixins (which directly handle LazyDFU, 3D DDA
 /// Entity/BlockEntity/Particle occlusion, BitStorage, DataLayer lighting, Heightmaps, Noise & Voronoi).
 pub const OXIDE_ULTRA_FPS_MODS: &[(&str, &str)] = &[
+    (
+        "fabric-api",
+        "Core hooks & libraries required by modern Fabric mods",
+    ),
     ("sodium", "Modern OpenGL chunk rendering engine"),
     ("lithium", "Zero-parity-loss physics, tick & AI optimizer"),
     (

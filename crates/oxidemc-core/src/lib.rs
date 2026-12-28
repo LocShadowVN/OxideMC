@@ -9,6 +9,7 @@ pub mod loaders;
 pub mod minecraft;
 pub mod modrinth;
 pub mod paths;
+pub mod preflight;
 pub mod security;
 pub mod updater;
 

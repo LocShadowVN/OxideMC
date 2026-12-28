@@ -1,11 +1,15 @@
 import dev.oxidemc.bridge.OxideFastHandles;
 import dev.oxidemc.bridge.OxideNativeBridge;
+import dev.oxidemc.companion.OxideBiomeBridge;
 import dev.oxidemc.companion.OxideCompanionMod;
 import dev.oxidemc.companion.OxideMixinPlugin;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
+import net.minecraft.core.Holder;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 import org.spongepowered.asm.service.IClassBytecodeProvider;
@@ -19,6 +23,26 @@ public final class OxideBridgeIntegrationTest {
     private static void check(boolean cond, String msg) {
         if (!cond) {
             throw new AssertionError("FAILED: " + msg);
+        }
+    }
+
+    private interface LegacyBiomeResolver {
+        Holder<Biome> getNoiseBiome(int x, int y, int z);
+    }
+
+    private static final class MockManagerLegacy {
+        private final LegacyBiomeResolver noiseBiomeSource;
+
+        MockManagerLegacy(LegacyBiomeResolver src) {
+            this.noiseBiomeSource = src;
+        }
+    }
+
+    private static final class MockManagerModern {
+        private final NoiseBiomeResolver noiseBiomeSource;
+
+        MockManagerModern(NoiseBiomeResolver src) {
+            this.noiseBiomeSource = src;
         }
     }
 
@@ -202,6 +226,127 @@ public final class OxideBridgeIntegrationTest {
         plugin.onLoad("dev.oxidemc.companion.mixin");
         check(plugin.getRefMapperConfig() == null, "plugin refmap must be null");
 
-        System.out.println("[OxideBridgeTest] PASS: all ABI v8 Java<->Rust FFM kernels & Mixin ABI guards verified!");
+        // 9. Version-independent BiomeManager.noiseBiomeSource bridge check (MC 26.1-26.4+)
+        Holder<Biome> sentinelA = new Holder<>();
+        Holder<Biome> sentinelB = new Holder<>();
+        MockManagerLegacy mgrLegacy = new MockManagerLegacy((x, y, z) -> (x == 1 && y == 2 && z == 3) ? sentinelA : null);
+        MockManagerModern mgrModern = new MockManagerModern((x, y, z) -> (x == -4 && y == 5 && z == -6) ? sentinelB : null);
+        check(OxideBiomeBridge.getNoiseBiome(mgrLegacy, 1, 2, 3) == sentinelA, "OxideBiomeBridge legacy resolver mismatch");
+        check(OxideBiomeBridge.getNoiseBiome(mgrModern, -4, 5, -6) == sentinelB, "OxideBiomeBridge modern resolver mismatch");
+
+        System.out.println("[OxideBridgeTest] PASS: all ABI v8 Java<->Rust FFM kernels, BiomeBridge & Mixin ABI guards verified!");
+
+        if (args.length >= 2 && "--stress".equals(args[1])) {
+            final int threads = 4;
+            final int itersPerThread = 125_000; // 500,000 live FFM crossings total
+            final byte[] stressLayer = new byte[2048];
+            Arrays.fill(stressLayer, (byte) 0x77);
+            final long[] stressWords = words.clone();
+            final int[] stressSrc = src.clone();
+            final byte[] stressPalFlags = secPalFlags.clone();
+            final byte[] stressHmMasks = palBitmasks.clone();
+            final long[] stressHWords = hWords.clone();
+            final Holder<Biome> stressSentinel = new Holder<>();
+            final MockManagerModern stressMgr = new MockManagerModern((x, y, z) -> stressSentinel);
+
+            bridge.worldClear();
+            bridge.worldSetSectionUniform(1, 0, 0, true);
+
+            Thread[] workers = new Thread[threads];
+            Throwable[] errors = new Throwable[threads];
+            long t0 = System.nanoTime();
+            for (int t = 0; t < threads; t++) {
+                final int tid = t;
+                workers[t] = new Thread(() -> {
+                    try {
+                        int[] localOut = new int[4096];
+                        byte[] localMulti = new byte[2 * 256];
+                        for (int i = 0; i < itersPerThread; i++) {
+                            int op = i & 7;
+                            int x = (tid * 10007 + i * 13) - 20_000;
+                            int y = (i & 255) - 64;
+                            int z = (tid * 31337 - i * 17) + 10_000;
+                            switch (op) {
+                                case 0 -> {
+                                    int c = OxideFastHandles.biomeVoronoiCorner(0xDEADBEEFCAFEBABEL ^ tid, x, y, z);
+                                    if (c < 0 || c > 7) {
+                                        throw new AssertionError("voronoi corner out of range: " + c);
+                                    }
+                                }
+                                case 1 -> {
+                                    if (OxideFastHandles.dataLayerUniformNibble(stressLayer) != 7) {
+                                        throw new AssertionError("dataLayerUniformNibble mismatch");
+                                    }
+                                }
+                                case 2 -> {
+                                    long p = OxideFastHandles.countSectionBlocksFromBitstorage(stressHWords, 4, stressPalFlags, 4);
+                                    if ((int) (p & 0xFFFFL) != (4 * 256 + 3) || (int) ((p >>> 48) & 0xFFFFL) != 1) {
+                                        throw new AssertionError("countSectionBlocks mismatch: " + p);
+                                    }
+                                }
+                                case 3 -> {
+                                    if (!OxideFastHandles.worldIsAabbOccluded(4f, 4f, 4f, 35f, 3f, 3f, 37f, 6f, 6f)) {
+                                        throw new AssertionError("worldIsAabbOccluded expected true");
+                                    }
+                                }
+                                case 4 -> {
+                                    if (OxideBiomeBridge.getNoiseBiome(stressMgr, x, y, z) != stressSentinel) {
+                                        throw new AssertionError("OxideBiomeBridge sentinel mismatch");
+                                    }
+                                }
+                                case 5 -> {
+                                    if ((i & 127) == 5) {
+                                        long n = OxideFastHandles.unpackBitStorageU32(stressWords, 5, 4096, localOut);
+                                        if (n != 4096L || localOut[0] != stressSrc[0] || localOut[4095] != stressSrc[4095]) {
+                                            throw new AssertionError("unpackBitStorageU32 stress mismatch");
+                                        }
+                                    } else {
+                                        int c = OxideFastHandles.biomeVoronoiCorner(0x123456789ABCDEFL, x, y, z);
+                                        if (c < 0 || c > 7) {
+                                            throw new AssertionError("voronoi range");
+                                        }
+                                    }
+                                }
+                                case 6 -> {
+                                    if ((i & 127) == 6) {
+                                        if (!OxideFastHandles.computeMultiHeightmapFromBitstorage(stressHWords, 4, stressHmMasks, 4, 2, localMulti)
+                                            || (localMulti[256 + ((3 << 4) | 2)] & 0xFF) != 12) {
+                                            throw new AssertionError("computeMultiHeightmap stress mismatch");
+                                        }
+                                    } else {
+                                        if (OxideFastHandles.dataLayerUniformNibble(stressLayer) != 7) {
+                                            throw new AssertionError("dataLayerUniformNibble mismatch");
+                                        }
+                                    }
+                                }
+                                default -> {
+                                    if (!OxideFastHandles.worldIsPointOccluded(4f, 4f, 4f, 36f, 4f, 4f)) {
+                                        throw new AssertionError("worldIsPointOccluded expected true");
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Throwable ex) {
+                        errors[tid] = ex;
+                    }
+                });
+                workers[t].start();
+            }
+            for (Thread w : workers) {
+                w.join();
+            }
+            bridge.worldClear();
+            for (int t = 0; t < threads; t++) {
+                if (errors[t] != null) {
+                    throw new AssertionError("Stress thread " + t + " failed", errors[t]);
+                }
+            }
+            double ms = (System.nanoTime() - t0) / 1_000_000.0;
+            System.out.printf(
+                java.util.Locale.ROOT,
+                "[OxideBridgeTest] STRESS PASS: %d concurrent Java<->Rust FFM ops across %d threads in %.1f ms!%n",
+                threads * itersPerThread, threads, ms
+            );
+        }
     }
 }

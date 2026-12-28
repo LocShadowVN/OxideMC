@@ -39,6 +39,7 @@ use oxidemc_core::modrinth::{
     export_instance_to_mrpack, get_project_versions, install_mrpack_from_file,
     install_mrpack_from_project, install_project_with_deps, search_projects, update_all_content,
 };
+use oxidemc_core::preflight::run_launch_preflight;
 use oxidemc_core::updater::{
     UpdateInfo, UpdateInstallOutcome, check_for_updates, download_update_installer,
     install_update_and_restart,
@@ -266,6 +267,7 @@ pub enum Message {
 
     // Launch & Process lifecycle
     LaunchInstance(String),
+    LaunchInstanceSafeMode(String),
     StopRunningGame,
     GameLaunchReady(Result<(String, String), String>),
     GameExited {
@@ -348,6 +350,8 @@ pub enum Message {
     // Console
     ConsoleFilterChanged(LogFilter),
     ConsoleSearchChanged(String),
+    OpenConsoleErrors,
+    DismissCrashDiagnosis,
     AnalyzeCrashNow,
     OpenLatestCrashReport,
     CopyConsoleLogs,
@@ -1010,6 +1014,285 @@ impl OxideApp {
             limit: 24,
             offset: self.modrinth_offset,
         }
+    }
+
+    fn start_launch(&mut self, id: String, safe_mode: bool) -> Task<Message> {
+        let lang = self.lang();
+        let vi = self.i18n().is_vi();
+        if self.busy_launch || self.running_game.is_some() {
+            self.set_banner(
+                StatusKind::Error,
+                if vi {
+                    "Đang có tiến trình game hoặc chuẩn bị khởi chạy."
+                } else {
+                    "Another game session or launch preparation is already active."
+                },
+            );
+            return Task::none();
+        }
+        let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
+            return Task::none();
+        };
+        let Some(account) = self.accounts.active_account().cloned() else {
+            self.active_tab = NavTab::Accounts;
+            self.set_banner(
+                StatusKind::Error,
+                if vi {
+                    "Chưa có tài khoản nào! Hãy thêm tài khoản Offline trước khi chơi."
+                } else {
+                    "No active account! Add an Offline account first to play."
+                },
+            );
+            return Task::none();
+        };
+
+        self.busy_launch = true;
+        self.crash_diagnosis = None;
+        if self.config.auto_open_console_on_launch {
+            self.active_tab = NavTab::Console;
+        }
+        self.set_banner(
+            StatusKind::Info,
+            if safe_mode {
+                if vi {
+                    format!(
+                        "Đang khởi chạy Chế độ An Toàn '{}' (MC {} • {})...",
+                        inst.name, inst.mc_version, inst.loader
+                    )
+                } else {
+                    format!(
+                        "Launching '{}' in Safe Mode (MC {} • {})...",
+                        inst.name, inst.mc_version, inst.loader
+                    )
+                }
+            } else if vi {
+                format!(
+                    "Đang chuẩn bị khởi chạy '{}' (MC {} • {})...",
+                    inst.name, inst.mc_version, inst.loader
+                )
+            } else {
+                format!(
+                    "Preparing to launch '{}' (MC {} • {})...",
+                    inst.name, inst.mc_version, inst.loader
+                )
+            },
+        );
+
+        let http = self.ctx.http.clone();
+        let paths = self.ctx.paths.clone();
+        let mut config = self.config.clone();
+        let total_ram_mb = self.hardware.total_ram_mb;
+        let scripts = self.script_store.scripts.clone();
+        let progress_tx = self.progress_tx.clone();
+        let log_tx = self.log_tx.clone();
+        let exit_tx = self.game_exit_tx.clone();
+        let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
+
+        self.running_game = Some(RunningHandle {
+            instance_id: inst.id.clone(),
+            instance_name: inst.name.clone(),
+            started_at: Instant::now(),
+            started_wall: std::time::SystemTime::now(),
+            log_start_idx: self.logs.len(),
+            kill_tx: Some(kill_tx),
+        });
+
+        Task::perform(
+            async move {
+                // 1. Refresh Microsoft account if expired
+                let active_acc = if account.is_microsoft() && account.is_expired() {
+                    let _ = log_tx.send(GameLogEntry::system(
+                        "Refreshing expiring Microsoft token...",
+                    ));
+                    refresh_microsoft_account(&http, &config.microsoft_client_id, &account)
+                        .await
+                        .map_err(|e| e.to_string())?
+                } else {
+                    account
+                };
+
+                // 2. Execute Pre-Launch Rhai Automation Hooks (skipped in Safe Mode)
+                if !safe_mode && config.run_automation_hooks {
+                    let results = run_hook(
+                        paths.clone(),
+                        http.clone(),
+                        &scripts,
+                        ScriptHook::PreLaunch,
+                        &inst,
+                    )
+                    .await;
+                    for r in results {
+                        for line in &r.logs {
+                            let _ = log_tx.send(GameLogEntry::system(format!(
+                                "[Pre-Launch: {}] {line}",
+                                r.script_name
+                            )));
+                        }
+                        if let Some(err) = r.error {
+                            let _ = log_tx.send(GameLogEntry::classify(
+                                "Automation",
+                                format!("Hook '{}' error: {err}", r.script_name),
+                                true,
+                            ));
+                        }
+                    }
+                }
+
+                // Reload instance in case Pre-Launch script updated RAM/JVM/mods
+                let mut fresh_inst = InstanceManager::new(&paths).get(&inst.id).unwrap_or(inst);
+
+                if safe_mode {
+                    let _ = log_tx.send(GameLogEntry::system(
+                        "[Safe Mode] Launching without OxideEngine companion mod or custom JVM arguments.",
+                    ));
+                    fresh_inst.jvm_args = None;
+                    config.default_jvm_args.clear();
+                    config.auto_sync_companion_mod = false;
+                }
+
+                // 2b. Non-destructive preflight diagnostics (stale cleanup, RAM, duplicate IDs, missing deps)
+                let preflight_dir = fresh_inst.game_dir(&paths);
+                let preflight_loader = fresh_inst.loader;
+                let min_ram = fresh_inst.min_ram_mb.unwrap_or(config.default_min_ram_mb);
+                let max_ram = fresh_inst
+                    .max_ram_mb
+                    .unwrap_or(config.default_max_ram_mb)
+                    .max(min_ram);
+                if let Ok(rep) = tokio::task::spawn_blocking(move || {
+                    run_launch_preflight(
+                        &preflight_dir,
+                        preflight_loader,
+                        min_ram,
+                        max_ram,
+                        total_ram_mb,
+                        lang,
+                    )
+                })
+                .await
+                {
+                    if !rep.cleaned_stale_files.is_empty() {
+                        let _ = log_tx.send(GameLogEntry::system(format!(
+                            "[Preflight] Cleaned stale files: {}",
+                            rep.cleaned_stale_files.join(", ")
+                        )));
+                    }
+                    for warn in &rep.warnings {
+                        let _ =
+                            log_tx.send(GameLogEntry::system(format!("[Preflight] WARN: {warn}")));
+                    }
+                    for dup in &rep.duplicate_mod_ids {
+                        let _ = log_tx.send(GameLogEntry::system(format!(
+                            "[Preflight] DUPLICATE MOD ID: {dup}"
+                        )));
+                    }
+                    for missing in &rep.missing_dependencies {
+                        let _ = log_tx.send(GameLogEntry::system(format!(
+                            "[Preflight] MISSING DEPENDENCY: {missing}"
+                        )));
+                    }
+                }
+
+                // 3. Prepare files, libraries, modern+legacy natives, assets, Java & LaunchSpec
+                let mut spec = prepare_launch(
+                    &http,
+                    &paths,
+                    &config,
+                    &fresh_inst,
+                    &active_acc,
+                    Some(progress_tx),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+
+                // 3b. Apply OxideBoost Hardware-Aware FPS Runtime & Companion Mod sync
+                let boost_active =
+                    !safe_mode && (fresh_inst.oxide_boost || fresh_inst.loader == ModLoader::Oxide);
+                if let Some(note) = sync_companion_mod_for_mc(
+                    &spec.working_dir,
+                    &fresh_inst.mc_version,
+                    fresh_inst.loader,
+                    spec.java_major,
+                    boost_active && config.auto_sync_companion_mod,
+                ) {
+                    let _ = log_tx.send(GameLogEntry::system(format!("[OxideBoost] {note}")));
+                }
+                if boost_active {
+                    let hw = HardwareProfile::detect();
+                    let plan = build_runtime_plan_with_options(
+                        &hw,
+                        spec.java_major,
+                        max_ram,
+                        &spec.working_dir,
+                        BoostPreset::from_key(&config.boost_preset),
+                        config.enable_aot_cache,
+                    );
+                    apply_plan_to_launch_spec(&mut spec, &plan);
+                    for note in &plan.summary_notes {
+                        let _ = log_tx.send(GameLogEntry::system(format!("[OxideBoost] {note}")));
+                    }
+                }
+
+                let _ = log_tx.send(GameLogEntry::system(format!(
+                    "[Launch] {}",
+                    spec.prepare_summary
+                )));
+                let _ = log_tx.send(GameLogEntry::system(format!(
+                    "Launching Java {}: {} | MainClass: {}",
+                    spec.java_major,
+                    spec.java_bin.display(),
+                    spec.main_class
+                )));
+
+                // 4. Spawn Minecraft process
+                let mut child = spawn_minecraft(&spec, fresh_inst.name.clone(), log_tx.clone())
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                let inst_id = fresh_inst.id.clone();
+                let inst_name = fresh_inst.name.clone();
+                let ret_id = inst_id.clone();
+                let ret_name = inst_name.clone();
+                let started = Instant::now();
+
+                // Watch process exit or kill signal in background
+                tokio::spawn(async move {
+                    let exit_code = tokio::select! {
+                        status = child.wait() => {
+                            status.ok().and_then(|s| s.code())
+                        }
+                        _ = kill_rx => {
+                            let _ = child.kill().await;
+                            let _ = log_tx.send(GameLogEntry::system(format!(
+                                "Force-stopped game process '{}'.",
+                                inst_name
+                            )));
+                            None
+                        }
+                    };
+                    let elapsed = started.elapsed().as_secs();
+
+                    // Execute Post-Exit Rhai Hooks
+                    if !safe_mode && config.run_automation_hooks {
+                        let results =
+                            run_hook(paths, http, &scripts, ScriptHook::PostExit, &fresh_inst)
+                                .await;
+                        for r in results {
+                            for line in &r.logs {
+                                let _ = log_tx.send(GameLogEntry::system(format!(
+                                    "[Post-Exit: {}] {line}",
+                                    r.script_name
+                                )));
+                            }
+                        }
+                    }
+
+                    let _ = exit_tx.send((inst_id, exit_code, elapsed));
+                });
+
+                Ok((ret_id, ret_name))
+            },
+            Message::GameLaunchReady,
+        )
     }
 
     fn trigger_modrinth_search(&mut self) -> Task<Message> {
@@ -2121,229 +2404,8 @@ impl OxideApp {
             }
 
             // Launch Minecraft + Pre-Launch / Post-Exit Rhai Hooks
-            Message::LaunchInstance(id) => {
-                let vi = self.i18n().is_vi();
-                if self.busy_launch || self.running_game.is_some() {
-                    self.set_banner(
-                        StatusKind::Error,
-                        if vi {
-                            "Đang có tiến trình game hoặc chuẩn bị khởi chạy."
-                        } else {
-                            "Another game session or launch preparation is already active."
-                        },
-                    );
-                    return Task::none();
-                }
-                let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
-                    return Task::none();
-                };
-                let Some(account) = self.accounts.active_account().cloned() else {
-                    self.active_tab = NavTab::Accounts;
-                    self.set_banner(
-                        StatusKind::Error,
-                        if vi {
-                            "Chưa có tài khoản nào! Hãy thêm tài khoản Offline trước khi chơi."
-                        } else {
-                            "No active account! Add an Offline account first to play."
-                        },
-                    );
-                    return Task::none();
-                };
-
-                self.busy_launch = true;
-                self.crash_diagnosis = None;
-                if self.config.auto_open_console_on_launch {
-                    self.active_tab = NavTab::Console;
-                }
-                self.set_banner(
-                    StatusKind::Info,
-                    if vi {
-                        format!(
-                            "Đang chuẩn bị khởi chạy '{}' (MC {} • {})...",
-                            inst.name, inst.mc_version, inst.loader
-                        )
-                    } else {
-                        format!(
-                            "Preparing to launch '{}' (MC {} • {})...",
-                            inst.name, inst.mc_version, inst.loader
-                        )
-                    },
-                );
-
-                let http = self.ctx.http.clone();
-                let paths = self.ctx.paths.clone();
-                let config = self.config.clone();
-                let scripts = self.script_store.scripts.clone();
-                let progress_tx = self.progress_tx.clone();
-                let log_tx = self.log_tx.clone();
-                let exit_tx = self.game_exit_tx.clone();
-                let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
-
-                self.running_game = Some(RunningHandle {
-                    instance_id: inst.id.clone(),
-                    instance_name: inst.name.clone(),
-                    started_at: Instant::now(),
-                    started_wall: std::time::SystemTime::now(),
-                    log_start_idx: self.logs.len(),
-                    kill_tx: Some(kill_tx),
-                });
-
-                Task::perform(
-                    async move {
-                        // 1. Refresh Microsoft account if expired
-                        let active_acc = if account.is_microsoft() && account.is_expired() {
-                            let _ = log_tx.send(GameLogEntry::system(
-                                "Refreshing expiring Microsoft token...",
-                            ));
-                            refresh_microsoft_account(&http, &config.microsoft_client_id, &account)
-                                .await
-                                .map_err(|e| e.to_string())?
-                        } else {
-                            account
-                        };
-
-                        // 2. Execute Pre-Launch Rhai Automation Hooks
-                        if config.run_automation_hooks {
-                            let results = run_hook(
-                                paths.clone(),
-                                http.clone(),
-                                &scripts,
-                                ScriptHook::PreLaunch,
-                                &inst,
-                            )
-                            .await;
-                            for r in results {
-                                for line in &r.logs {
-                                    let _ = log_tx.send(GameLogEntry::system(format!(
-                                        "[Pre-Launch: {}] {line}",
-                                        r.script_name
-                                    )));
-                                }
-                                if let Some(err) = r.error {
-                                    let _ = log_tx.send(GameLogEntry::classify(
-                                        "Automation",
-                                        format!("Hook '{}' error: {err}", r.script_name),
-                                        true,
-                                    ));
-                                }
-                            }
-                        }
-
-                        // Reload instance in case Pre-Launch script updated RAM/JVM/mods
-                        let fresh_inst = InstanceManager::new(&paths).get(&inst.id).unwrap_or(inst);
-
-                        // 3. Prepare files, libraries, modern+legacy natives, assets, Java & LaunchSpec
-                        let mut spec = prepare_launch(
-                            &http,
-                            &paths,
-                            &config,
-                            &fresh_inst,
-                            &active_acc,
-                            Some(progress_tx),
-                        )
-                        .await
-                        .map_err(|e| e.to_string())?;
-
-                        // 3b. Apply OxideBoost Hardware-Aware FPS Runtime & Companion Mod sync
-                        let boost_active =
-                            fresh_inst.oxide_boost || fresh_inst.loader == ModLoader::Oxide;
-                        if let Some(note) = sync_companion_mod_for_mc(
-                            &spec.working_dir,
-                            &fresh_inst.mc_version,
-                            fresh_inst.loader,
-                            spec.java_major,
-                            boost_active && config.auto_sync_companion_mod,
-                        ) {
-                            let _ =
-                                log_tx.send(GameLogEntry::system(format!("[OxideBoost] {note}")));
-                        }
-                        if boost_active {
-                            let hw = HardwareProfile::detect();
-                            let max_ram =
-                                fresh_inst.max_ram_mb.unwrap_or(config.default_max_ram_mb);
-                            let plan = build_runtime_plan_with_options(
-                                &hw,
-                                spec.java_major,
-                                max_ram,
-                                &spec.working_dir,
-                                BoostPreset::from_key(&config.boost_preset),
-                                config.enable_aot_cache,
-                            );
-                            apply_plan_to_launch_spec(&mut spec, &plan);
-                            for note in &plan.summary_notes {
-                                let _ = log_tx
-                                    .send(GameLogEntry::system(format!("[OxideBoost] {note}")));
-                            }
-                        }
-
-                        let _ = log_tx.send(GameLogEntry::system(format!(
-                            "[Launch] {}",
-                            spec.prepare_summary
-                        )));
-                        let _ = log_tx.send(GameLogEntry::system(format!(
-                            "Launching Java {}: {} | MainClass: {}",
-                            spec.java_major,
-                            spec.java_bin.display(),
-                            spec.main_class
-                        )));
-
-                        // 4. Spawn Minecraft process
-                        let mut child =
-                            spawn_minecraft(&spec, fresh_inst.name.clone(), log_tx.clone())
-                                .await
-                                .map_err(|e| e.to_string())?;
-
-                        let inst_id = fresh_inst.id.clone();
-                        let inst_name = fresh_inst.name.clone();
-                        let ret_id = inst_id.clone();
-                        let ret_name = inst_name.clone();
-                        let started = Instant::now();
-
-                        // Watch process exit or kill signal in background
-                        tokio::spawn(async move {
-                            let exit_code = tokio::select! {
-                                status = child.wait() => {
-                                    status.ok().and_then(|s| s.code())
-                                }
-                                _ = kill_rx => {
-                                    let _ = child.kill().await;
-                                    let _ = log_tx.send(GameLogEntry::system(format!(
-                                        "Force-stopped game process '{}'.",
-                                        inst_name
-                                    )));
-                                    None
-                                }
-                            };
-                            let elapsed = started.elapsed().as_secs();
-
-                            // Execute Post-Exit Rhai Hooks
-                            if config.run_automation_hooks {
-                                let results = run_hook(
-                                    paths,
-                                    http,
-                                    &scripts,
-                                    ScriptHook::PostExit,
-                                    &fresh_inst,
-                                )
-                                .await;
-                                for r in results {
-                                    for line in &r.logs {
-                                        let _ = log_tx.send(GameLogEntry::system(format!(
-                                            "[Post-Exit: {}] {line}",
-                                            r.script_name
-                                        )));
-                                    }
-                                }
-                            }
-
-                            let _ = exit_tx.send((inst_id, exit_code, elapsed));
-                        });
-
-                        Ok((ret_id, ret_name))
-                    },
-                    Message::GameLaunchReady,
-                )
-            }
+            Message::LaunchInstance(id) => self.start_launch(id, false),
+            Message::LaunchInstanceSafeMode(id) => self.start_launch(id, true),
             Message::GameLaunchReady(res) => {
                 let vi = self.i18n().is_vi();
                 self.busy_launch = false;
@@ -3504,6 +3566,15 @@ impl OxideApp {
             }
             Message::ConsoleSearchChanged(s) => {
                 self.console_search = s;
+                Task::none()
+            }
+            Message::OpenConsoleErrors => {
+                self.active_tab = NavTab::Console;
+                self.console_filter = LogFilter::Error;
+                Task::none()
+            }
+            Message::DismissCrashDiagnosis => {
+                self.crash_diagnosis = None;
                 Task::none()
             }
             Message::AnalyzeCrashNow => {

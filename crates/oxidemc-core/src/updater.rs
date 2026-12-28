@@ -498,7 +498,7 @@ pub fn launch_update_installer(installer_path: &Path) -> CoreResult<String> {
     ))
 }
 
-fn parse_sha256_for_file(sums_body: &str, filename: &str) -> Option<String> {
+pub fn parse_sha256_for_file(sums_body: &str, filename: &str) -> Option<String> {
     for raw_line in sums_body.lines() {
         let line = raw_line.trim_start_matches('\u{feff}').trim();
         if line.is_empty() {

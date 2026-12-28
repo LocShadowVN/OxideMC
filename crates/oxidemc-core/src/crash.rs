@@ -75,6 +75,19 @@ fn is_benign_non_crash_line(msg: &str) -> bool {
     false
 }
 
+fn extract_mixin_culprit(msg: &str) -> Option<&str> {
+    let prefix = "Mixin apply for mod ";
+    let start = msg.find(prefix)? + prefix.len();
+    let rest = &msg[start..];
+    let end = rest.find(" failed")?;
+    let culprit = rest[..end].trim();
+    if culprit.is_empty() {
+        None
+    } else {
+        Some(culprit)
+    }
+}
+
 fn analyze_line_slice(lines: &[&str], lang: Language) -> Option<CrashDiagnosis> {
     let vi = lang == Language::Vi;
 
@@ -246,12 +259,37 @@ fn analyze_line_slice(lines: &[&str], lang: Language) -> Option<CrashDiagnosis> 
             });
         }
 
+        if msg.contains("Failed to initialize countsByFlag") || msg.contains("LithiumSectionData") {
+            return Some(CrashDiagnosis {
+                title: if vi {
+                    "Xung đột đếm block chunk với Lithium"
+                } else {
+                    "Chunk-Section Counting Conflict with Lithium"
+                }
+                .to_string(),
+                cause: if vi {
+                    "Một mod khác đã bỏ qua hàm recalcBlockCounts() của LevelChunkSection khiến Lithium không khởi tạo được countsByFlag."
+                } else {
+                    "A mod bypassed LevelChunkSection.recalcBlockCounts(), preventing Lithium from initializing its countsByFlag cache."
+                }
+                .to_string(),
+                suggestion: if vi {
+                    "Cập nhật OxideMC lên bản mới nhất hoặc thử 'Chạy An Toàn (Safe Mode)' để xác định mod gây xung đột."
+                } else {
+                    "Update OxideMC to the latest release, or try 'Safe Mode Launch' to isolate the conflicting mod."
+                }
+                .to_string(),
+                matched_line: msg.to_string(),
+            });
+        }
+
         if msg.contains("GLFW error")
             || msg.contains("The driver does not appear to support OpenGL")
             || msg.contains("GLXBadFBConfig")
             || msg.contains("No X11 DISPLAY")
             || msg.contains("Couldn't open display")
-            || msg.contains("failed to initialize SDL")
+            || lower.contains("failed to initialize sdl")
+            || lower.contains("unable to initialize sdl")
         {
             return Some(CrashDiagnosis {
                 title: if vi {
@@ -278,25 +316,112 @@ fn analyze_line_slice(lines: &[&str], lang: Language) -> Option<CrashDiagnosis> 
 
         if msg.contains("MixinTransformerError")
             || msg.contains("InvalidInjectionException")
+            || msg.contains("InvalidMixinException")
             || msg.contains("MixinApplyError")
+            || msg.contains("Mixin apply for mod ")
+        {
+            let culprit = extract_mixin_culprit(msg);
+            return Some(CrashDiagnosis {
+                title: if vi {
+                    match culprit {
+                        Some(m) => format!("Lỗi Mixin ở mod '{m}'"),
+                        None => "Lỗi Mixin (Mod không tương thích bản Minecraft)".to_string(),
+                    }
+                } else {
+                    match culprit {
+                        Some(m) => format!("Mixin Error in mod '{m}'"),
+                        None => "Mixin Error (Incompatible Mod)".to_string(),
+                    }
+                },
+                cause: if vi {
+                    match culprit {
+                        Some(m) => format!(
+                            "Mod '{m}' không khớp bytecode với phiên bản Minecraft hiện tại hoặc xung đột với mod khác."
+                        ),
+                        None => {
+                            "Có mod được build cho phiên bản Minecraft khác đang cố vá bytecode."
+                                .to_string()
+                        }
+                    }
+                } else {
+                    match culprit {
+                        Some(m) => format!(
+                            "Mod '{m}' does not match this Minecraft version's bytecode or conflicts with another mod."
+                        ),
+                        None => "An installed mod targeting a different Minecraft version failed to apply bytecode mixins."
+                            .to_string(),
+                    }
+                },
+                suggestion: if vi {
+                    match culprit {
+                        Some(m) => format!(
+                            "Thử 'Chạy An Toàn (Safe Mode)', cập nhật hoặc tạm tắt mod '{m}'."
+                        ),
+                        None => "Vào tab Instances → bấm 'Cập nhật Mod' hoặc thử 'Chạy An Toàn (Safe Mode)'."
+                            .to_string(),
+                    }
+                } else {
+                    match culprit {
+                        Some(m) => format!(
+                            "Try 'Safe Mode Launch', update mod '{m}', or temporarily disable it."
+                        ),
+                        None => "Open Instances → click 'Update Mods' or try 'Safe Mode Launch'."
+                            .to_string(),
+                    }
+                },
+                matched_line: msg.to_string(),
+            });
+        }
+
+        if msg.contains("NoSuchMethodError")
+            || msg.contains("NoSuchFieldError")
+            || msg.contains("ClassNotFoundException")
+            || msg.contains("VerifyError")
         {
             return Some(CrashDiagnosis {
                 title: if vi {
-                    "Lỗi Mixin (Mod không tương thích bản Minecraft)"
+                    "Mod không tương thích phiên bản Minecraft / Loader"
                 } else {
-                    "Mixin Error (Incompatible Mod)"
+                    "Mod Incompatible with Minecraft / Loader Version"
                 }
                 .to_string(),
                 cause: if vi {
-                    "Có mod được build cho phiên bản Minecraft khác đang cố vá bytecode."
+                    "Một mod gọi method, field hoặc class không tồn tại trong bản Minecraft/loader hiện tại."
                 } else {
-                    "An installed mod targeting a different Minecraft version failed to apply bytecode mixins."
+                    "A mod referenced a method, field, or class missing in this Minecraft/loader version."
                 }
                 .to_string(),
                 suggestion: if vi {
-                    "Vào tab Instances → bấm 'Cập nhật Mod' hoặc tắt lần lượt các mod mới cài."
+                    "Cập nhật các mod lên đúng phiên bản Minecraft, hoặc thử 'Chạy An Toàn (Safe Mode)'."
                 } else {
-                    "Open Instances → click 'Update Mods' or disable recently installed mods one by one."
+                    "Update installed mods to match this Minecraft version, or try 'Safe Mode Launch'."
+                }
+                .to_string(),
+                matched_line: msg.to_string(),
+            });
+        }
+
+        if msg.contains("SessionLock")
+            || msg.contains("Failed to lock")
+            || msg.contains("AccessDeniedException")
+        {
+            return Some(CrashDiagnosis {
+                title: if vi {
+                    "Thế giới / tệp đang bị khóa bởi tiến trình khác"
+                } else {
+                    "World or File Locked by Another Process"
+                }
+                .to_string(),
+                cause: if vi {
+                    "Một phiên Minecraft khác đang mở cùng thế giới/thư mục instance, hoặc thiếu quyền ghi tệp."
+                } else {
+                    "Another Minecraft process is holding a lock on the world/instance directory, or write permission was denied."
+                }
+                .to_string(),
+                suggestion: if vi {
+                    "Đóng toàn bộ cửa sổ Minecraft đang chạy cùng instance này rồi thử mở lại."
+                } else {
+                    "Close any other running Minecraft window using this instance and try launching again."
                 }
                 .to_string(),
                 matched_line: msg.to_string(),
@@ -462,5 +587,51 @@ mod tests {
             ),
         ];
         assert!(analyze_logs(&benign).is_none());
+    }
+
+    #[test]
+    fn diagnoses_lithium_counts_by_flag_and_mixin_culprit() {
+        let lithium = vec![GameLogEntry::classify(
+            "MC",
+            "Caused by: java.lang.IllegalStateException: Failed to initialize countsByFlag for chunk section".into(),
+            false,
+        )];
+        let d_lit = analyze_logs(&lithium).unwrap();
+        assert!(d_lit.title.contains("Lithium"));
+
+        let mixin = vec![GameLogEntry::classify(
+            "MC",
+            "Mixin apply for mod oxide-companion failed oxide-companion.mixins.json:RustBiomeVoronoiMixin -> BiomeManager: InvalidMixinException".into(),
+            true,
+        )];
+        let d_mix = analyze_logs(&mixin).unwrap();
+        assert!(d_mix.title.contains("oxide-companion"));
+        assert!(d_mix.suggestion.contains("oxide-companion"));
+    }
+
+    #[test]
+    fn diagnoses_sdl_unable_linkage_and_session_lock() {
+        let sdl = vec![GameLogEntry::classify(
+            "MC",
+            "java.lang.IllegalStateException: Unable to initialize SDL: No available video device"
+                .into(),
+            true,
+        )];
+        assert!(analyze_logs(&sdl).unwrap().title.contains("OpenGL"));
+
+        let nsm = vec![GameLogEntry::classify(
+            "MC",
+            "java.lang.NoSuchMethodError: 'void net.minecraft.Foo.bar()'".into(),
+            true,
+        )];
+        assert!(analyze_logs(&nsm).unwrap().title.contains("Incompatible"));
+
+        let lock = vec![GameLogEntry::classify(
+            "MC",
+            "net.minecraft.util.DirectoryLock$LockException: /world/session.lock: Failed to lock"
+                .into(),
+            true,
+        )];
+        assert!(analyze_logs(&lock).unwrap().title.contains("Locked"));
     }
 }

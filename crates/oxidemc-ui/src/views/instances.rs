@@ -1,9 +1,9 @@
 use crate::app::{InstanceSubTab, Message, OxideApp};
 use crate::icons::{self, MonoIcon};
 use crate::theme::{
-    Palette, card_style, danger_button, ghost_button, ghost_danger_button, input_style,
-    instance_item_button, primary_button, secondary_button, segmented_bar, segmented_tab_button,
-    subtle_box,
+    Palette, banner_style, card_style, danger_button, ghost_button, ghost_danger_button,
+    input_style, instance_item_button, primary_button, secondary_button, segmented_bar,
+    segmented_tab_button, subtle_box,
 };
 use crate::views::{divider, format_bytes, neutral_tag, pill};
 use iced::widget::{
@@ -580,6 +580,10 @@ fn instance_detail_panel<'a>(
         .padding([7, 11])
         .style(secondary_button(p))
         .on_press(Message::RepairInstance(inst.id.clone())),
+        button(text(i18n.t("Safe Mode", "Chế độ An toàn")).size(12))
+            .padding([7, 10])
+            .style(ghost_button(p))
+            .on_press(Message::LaunchInstanceSafeMode(inst.id.clone())),
         button(text(i18n.t("Backup", "Sao lưu")).size(12))
             .padding([7, 10])
             .style(ghost_button(p))
@@ -1200,6 +1204,69 @@ fn instance_detail_panel<'a>(
         .height(Length::Fill);
     if let Some(lp) = launch_progress_card {
         detail_col = detail_col.push(lp);
+    }
+    if let Some(diag) = &app.crash_diagnosis {
+        detail_col = detail_col.push(
+            container(
+                column![
+                    text(format!(
+                        "{}: {}",
+                        i18n.t("Crash Diagnosis", "Chẩn đoán lỗi"),
+                        diag.title
+                    ))
+                    .size(13)
+                    .color(p.danger)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                    text(format!(
+                        "{}: {}",
+                        i18n.t("Cause", "Nguyên nhân"),
+                        diag.cause
+                    ))
+                    .size(12)
+                    .color(p.text)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                    text(format!(
+                        "{}: {}",
+                        i18n.t("Suggested Fix", "Gợi ý khắc phục"),
+                        diag.suggestion
+                    ))
+                    .size(12)
+                    .color(p.accent)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                    row![
+                        button(text(i18n.t("View Errors", "Xem lỗi (Console)")).size(12))
+                            .padding([6, 11])
+                            .style(secondary_button(p))
+                            .on_press(Message::OpenConsoleErrors),
+                        button(text(i18n.t("Safe Mode Launch", "Chạy An Toàn")).size(12))
+                            .padding([6, 11])
+                            .style(primary_button(p))
+                            .on_press(Message::LaunchInstanceSafeMode(inst.id.clone())),
+                        button(text(i18n.t("Verify / Repair", "Kiểm tra / Sửa")).size(12))
+                            .padding([6, 11])
+                            .style(secondary_button(p))
+                            .on_press(Message::RepairInstance(inst.id.clone())),
+                        button(text(i18n.t("Dismiss", "Ẩn")).size(12))
+                            .padding([6, 10])
+                            .style(ghost_button(p))
+                            .on_press(Message::DismissCrashDiagnosis),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .wrap()
+                    .vertical_spacing(6),
+                ]
+                .spacing(6),
+            )
+            .padding(12)
+            .width(Length::Fill)
+            .clip(true)
+            .style(banner_style(
+                p,
+                p.danger,
+                Color::from_rgba(p.danger.r, p.danger.g, p.danger.b, 0.12),
+            )),
+        );
     }
     if let Some(adv) = hardware_advisor {
         detail_col = detail_col.push(adv);

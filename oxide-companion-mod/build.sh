@@ -26,9 +26,12 @@ javac --release 22 -d "$STUBS_DIR" $STUB_SOURCES
 MOD_SOURCES=$(find "$SCRIPT_DIR/src/main/java" -name '*.java' | sort)
 javac --release 22 -cp "$STUBS_DIR" -d "$CLASSES_DIR" $MOD_SOURCES
 
-# 3. Copy Fabric metadata & Mixin config ONLY (never compile-stubs or tests)
+# 3. Copy Fabric metadata, Mixin config & mod icon assets ONLY (never compile-stubs or tests)
 cp "$SCRIPT_DIR/src/main/resources/fabric.mod.json" "$CLASSES_DIR/fabric.mod.json"
 cp "$SCRIPT_DIR/src/main/resources/oxide-companion.mixins.json" "$CLASSES_DIR/oxide-companion.mixins.json"
+if [ -d "$SCRIPT_DIR/src/main/resources/assets" ]; then
+    cp -r "$SCRIPT_DIR/src/main/resources/assets" "$CLASSES_DIR/"
+fi
 
 jar cf "$JAR_PATH" -C "$CLASSES_DIR" .
 echo "Built $JAR_PATH (Java 22+ FFM ABI v8 + C2 FastHandles + 24 Adaptive Mixins + F3 HUD)"

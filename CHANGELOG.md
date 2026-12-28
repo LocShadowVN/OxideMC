@@ -2,6 +2,39 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.13.0] — 2026-12-28
+
+### Critical Crash & Mixin Fixes (Diagnosed from Real MC 26.3 Logs & Crash Reports)
+- **Fixed Fatal World-Tick Crash with Lithium (`IllegalStateException: Failed to initialize countsByFlag`)**:
+  - `RustChunkSectionCountsMixin` and `RustChunkSectionCountsV2Mixin` previously cancelled `LevelChunkSection.recalcBlockCounts()` at `@At("HEAD")`, bypassing Lithium's `BlockCountingSection` cache initialization and crashing every OxideBoost world on its first tick.
+  - Updated `OxideMixinPlugin` to cleanly yield both chunk-section count mixins to Lithium (`yield:lithium`) whenever Lithium is loaded (unless explicitly overridden via `-Doxidemc.mixin.chunksection=force`).
+- **Fixed `InvalidMixinException` on MC 26.3 (`BiomeManager.noiseBiomeSource`)**:
+  - Mojang changed the declared interface type of `BiomeManager.noiseBiomeSource` across MC 26.x (`BiomeManager$NoiseBiomeSource` → `BiomeResolver` → `NoiseBiomeResolver`), breaking `@Shadow` field injection on MC 26.3.
+  - Added version-independent `OxideBiomeBridge` (cached `ClassValue` + `MethodHandle` getter/invoker), removed the brittle `@Shadow noiseBiomeSource` field from both `RustBiomeVoronoiMixin` and `RustBiomeVoronoiV2Mixin`, and preferred `RustBiomeVoronoiV2Mixin` (`getBiome(int, int, int)`) on MC 26.3+ so both overloads are never double-hooked.
+- **Fixed Broken ModMenu Icon Warning (`oxide-companion`)**:
+  - Added a 64×64 PNG icon at `assets/oxide-companion/icon.png`, registered it in `fabric.mod.json`, and updated `oxide-companion-mod/build.sh` to bundle `assets/` into `oxide-companion.jar`.
+
+### Launcher Reliability, Preflight Diagnostics & Safe Mode Recovery
+- **Pre-Launch Preflight Checks (`oxidemc-core::preflight`)**:
+  - Automatically cleans stale `mods/*.part` and `mods/*.tmp` files before launch (never follows symlinks).
+  - Checks RAM sanity against system memory (warns when `< 512 MB`, `min > max`, or `> 85%` of host RAM).
+  - Scans enabled Fabric/Oxide/Quilt JARs (including nested Jar-in-Jar `META-INF/jars/*.jar`) to warn about duplicate mod IDs, corrupted archives, and missing required dependencies before Java starts.
+- **Wrapper Fallback & Cleaner Offline Log Classification (`oxidemc-core::minecraft`)**:
+  - `spawn_minecraft` now logs a warning and falls back directly to Java if an optional wrapper binary (e.g. `gamemoderun`) fails to spawn.
+  - Harmless offline authlib/Realms 401 stacktrace lines (`MinecraftClientHttpException`, `com.mojang.authlib.*`, `com.mojang.realmsclient.*`) stay `WARN` on stdout/stderr instead of flooding `ERROR`.
+- **Upgraded Bilingual Crash Diagnosis (`oxidemc-core::crash`)**:
+  - Added diagnosis rules for Lithium `countsByFlag` conflicts, `InvalidMixinException` with automatic culprit mod extraction (`Mixin apply for mod <id> failed`), case-insensitive `Unable to initialize SDL`, `NoSuchMethodError`/`NoSuchFieldError`/`ClassNotFoundException`/`VerifyError`, and `SessionLock`/`AccessDeniedException`.
+- **1-Click Safe Mode Launch & Inline Crash Recovery UI (`oxidemc-ui`)**:
+  - Added `Safe Mode` launch button (disables OxideEngine companion mod, OxideBoost flags, custom JVM args, and pre/post Rhai hooks for that single launch without altering saved settings).
+  - Added inline **Crash Diagnosis & Recovery** card inside Instance Details (`View Errors`, `Safe Mode Launch`, `Verify / Repair`, `Dismiss`) plus `Safe Mode Launch` & `Dismiss` controls in Console.
+- **Included `fabric-api` in `OXIDE_ULTRA_FPS_MODS` (`oxidemc-boost::engine`)** so fresh Oxide/Fabric instances always include Fabric API when installing additional mods.
+
+### Massive 2,370,000+ Assertion GitHub Actions CI & Real-MC Compatibility Matrix
+- **Native Rust Stress & Parity Suite (`crates/oxidemc-native/tests/million_case_stress.rs`, 1,550,000+ assertions)**: Exact Voronoi LCG parity (500k), BitStorage/SectionCount/Multi-Heightmap across bit widths 1..16 (200k+), DataLayer lighting fill/copy/uniform perturbations (250k+), Noise single-vs-batch bit parity & BlendedNoise/Simplex/Trilinear (250k+), Morton/Occlusion/Frustum/Broadphase/Zlib/HandleTable fuzz (350k+).
+- **Launcher Matrix & Fuzz Suite (`crates/oxidemc-core/tests/massive_launcher_matrix.rs`, 320,000+ assertions)**: SSRF/path-traversal/JVM-injection/redaction/SHA-256 parser fuzz (100k+), MC `1.7`–`27.x` loader/Java/NeoForge/Maven/Semver matrix (100k+), bilingual crash diagnosis & zero false-positive benign logs (100k+), and randomized filesystem preflight mod graphs (20k+).
+- **Live Java 25 ↔ Rust FFM Stress Test (`OxideBridgeIntegrationTest --stress`)**: 500,000 concurrent cross-language FFM calls across 4 threads.
+- **Real Mojang MC `26.1`–`26.4.1` ASM Bytecode Verification (`RealMinecraftBytecodeCompatTest`)** + **Real Headless MC `26.3` Fabric Server + Modrinth Lithium + FerriteCore + Fabric API World-Tick CI Check**.
+
 ## [0.12.0] — 2026-12-19
 
 ### Companion Mod: Fixed Mixin Bytecode Probing & Full Minecraft 26.4+ Compatibility (24 Adaptive Mixins)

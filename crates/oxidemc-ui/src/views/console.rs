@@ -1,7 +1,7 @@
 use crate::app::{LogFilter, Message, OxideApp};
 use crate::theme::{
     Palette, banner_style, card_style, console_well, ghost_button, ghost_danger_button,
-    input_style, secondary_button, segmented_bar, segmented_tab_button,
+    input_style, primary_button, secondary_button, segmented_bar, segmented_tab_button,
 };
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Color, Element, Font, Length};
@@ -164,6 +164,22 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
 
     let mut page = column![header, toolbar].spacing(12).height(Length::Fill);
     if let Some(diag) = &app.crash_diagnosis {
+        let mut actions = row![].spacing(6).align_y(Alignment::Center);
+        if let Some(inst) = app.selected_instance() {
+            actions = actions.push(
+                button(text(i18n.t("Safe Mode Launch", "Chạy An Toàn")).size(12))
+                    .padding([6, 11])
+                    .style(primary_button(p))
+                    .on_press(Message::LaunchInstanceSafeMode(inst.id.clone())),
+            );
+        }
+        actions = actions.push(
+            button(text(i18n.t("Dismiss", "Ẩn")).size(12))
+                .padding([6, 10])
+                .style(ghost_button(p))
+                .on_press(Message::DismissCrashDiagnosis),
+        );
+        let actions = actions.wrap().vertical_spacing(6);
         let diag_card = container(
             column![
                 text(format!(
@@ -199,8 +215,9 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 .size(11)
                 .color(p.text_muted)
                 .wrapping(text::Wrapping::WordOrGlyph),
+                actions,
             ]
-            .spacing(4),
+            .spacing(5),
         )
         .padding(14)
         .width(Length::Fill)

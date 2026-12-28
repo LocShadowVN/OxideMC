@@ -230,6 +230,10 @@ impl GameLogEntry {
             || upper.contains("FAILED TO FETCH REALMS")
             || upper.contains("COULDN'T CONNECT TO REALMS")
             || upper.contains("REALMSSERVICEEXCEPTION")
+            || upper.contains("MINECRAFTCLIENTHTTPEXCEPTION")
+            || upper.contains("AUTHLIB.EXCEPTIONS.")
+            || upper.contains("COM.MOJANG.AUTHLIB.")
+            || upper.contains("COM.MOJANG.REALMSCLIENT.")
             || upper.contains("FAILED TO PARSE INTO SIGNEDJWT");
         let is_mod_tree_line = trimmed.starts_with("|-- ") || trimmed.starts_with("\\-- ");
 
@@ -1248,7 +1252,7 @@ fn build_arg_variables(
     m
 }
 
-fn substitute_vars(input: &str, vars: &HashMap<&'static str, String>) -> String {
+pub fn substitute_vars(input: &str, vars: &HashMap<&'static str, String>) -> String {
     let mut out = input.to_string();
     for (k, v) in vars {
         let placeholder = format!("${{{k}}}");
@@ -1414,24 +1418,44 @@ pub async fn spawn_minecraft(
     instance_name: String,
     log_tx: mpsc::UnboundedSender<GameLogEntry>,
 ) -> CoreResult<tokio::process::Child> {
-    let mut cmd = if let Some(wrapper) = &spec.wrapper_bin {
-        let mut c = Command::new(wrapper);
-        c.arg(&spec.java_bin);
+    let spawn_direct = || {
+        let mut c = Command::new(&spec.java_bin);
+        c.current_dir(&spec.working_dir)
+            .args(spec.full_args())
+            .envs(&spec.env_vars)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: suppress blank console behind Minecraft on Windows
+        }
         c
-    } else {
-        Command::new(&spec.java_bin)
     };
-    cmd.current_dir(&spec.working_dir)
-        .args(spec.full_args())
-        .envs(&spec.env_vars)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: suppress blank console behind Minecraft on Windows
-    }
 
-    let mut child = cmd.spawn()?;
+    let mut child = if let Some(wrapper) = &spec.wrapper_bin {
+        let mut c = Command::new(wrapper);
+        c.arg(&spec.java_bin)
+            .current_dir(&spec.working_dir)
+            .args(spec.full_args())
+            .envs(&spec.env_vars)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            c.creation_flags(0x0800_0000);
+        }
+        match c.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                let _ = log_tx.send(GameLogEntry::system(format!(
+                    "Wrapper '{wrapper}' failed ({err}); falling back to direct Java launch."
+                )));
+                spawn_direct().spawn()?
+            }
+        }
+    } else {
+        spawn_direct().spawn()?
+    };
 
     if let Some(stdout) = child.stdout.take() {
         let tx = log_tx.clone();
@@ -1637,6 +1661,24 @@ mod tests {
                 "Test",
                 "[18:20:14] [Download-2/ERROR]: Failed to fetch Realms feature flags".into(),
                 true
+            )
+            .level,
+            LogLevel::Warn
+        );
+        assert_eq!(
+            GameLogEntry::classify(
+                "Test",
+                "Caused by: MinecraftClientHttpException[type=HTTP_ERROR, status=401]".into(),
+                false
+            )
+            .level,
+            LogLevel::Warn
+        );
+        assert_eq!(
+            GameLogEntry::classify(
+                "Test",
+                "    at knot//com.mojang.authlib.services.MinecraftServicesUserApiService.fetchProperties(MinecraftServicesUserApiService.java:168)".into(),
+                false
             )
             .level,
             LogLevel::Warn
