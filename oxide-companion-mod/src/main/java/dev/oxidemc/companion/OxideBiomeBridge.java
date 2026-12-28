@@ -110,6 +110,7 @@ public final class OxideBiomeBridge {
                 return null;
             }
         }
-        return (Holder<Biome>) resolver.invokeExact(source, qx, qy, qz);
+        Object result = resolver.invokeExact(source, qx, qy, qz);
+        return (Holder<Biome>) result;
     }
 }
