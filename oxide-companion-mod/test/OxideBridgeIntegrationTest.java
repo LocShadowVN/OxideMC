@@ -227,8 +227,8 @@ public final class OxideBridgeIntegrationTest {
         check(plugin.getRefMapperConfig() == null, "plugin refmap must be null");
 
         // 9. Version-independent BiomeManager.noiseBiomeSource bridge check (MC 26.1-26.4+)
-        Holder<Biome> sentinelA = new Holder<>();
-        Holder<Biome> sentinelB = new Holder<>();
+        Holder<Biome> sentinelA = new Holder<>() {};
+        Holder<Biome> sentinelB = new Holder<>() {};
         MockManagerLegacy mgrLegacy = new MockManagerLegacy((x, y, z) -> (x == 1 && y == 2 && z == 3) ? sentinelA : null);
         MockManagerModern mgrModern = new MockManagerModern((x, y, z) -> (x == -4 && y == 5 && z == -6) ? sentinelB : null);
         check(OxideBiomeBridge.getNoiseBiome(mgrLegacy, 1, 2, 3) == sentinelA, "OxideBiomeBridge legacy resolver mismatch");
@@ -246,7 +246,7 @@ public final class OxideBridgeIntegrationTest {
             final byte[] stressPalFlags = secPalFlags.clone();
             final byte[] stressHmMasks = palBitmasks.clone();
             final long[] stressHWords = hWords.clone();
-            final Holder<Biome> stressSentinel = new Holder<>();
+            final Holder<Biome> stressSentinel = new Holder<>() {};
             final MockManagerModern stressMgr = new MockManagerModern((x, y, z) -> stressSentinel);
 
             bridge.worldClear();
