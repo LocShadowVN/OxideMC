@@ -918,6 +918,9 @@ mod tests {
                 .any(|a| a == "-XX:CICompilerCount=2")
         );
         #[cfg(target_os = "linux")]
-        assert_eq!(plan.env_vars.get("MESA_NO_ERROR").map(String::as_str), Some("1"));
+        assert_eq!(
+            plan.env_vars.get("MESA_NO_ERROR").map(String::as_str),
+            Some("1")
+        );
     }
 }

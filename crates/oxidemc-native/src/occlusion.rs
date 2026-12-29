@@ -664,8 +664,9 @@ mod tests {
         grid.set_section_uniform(-2, 0, 0, false);
         grid.set_section_uniform(-2, 1, 0, false);
 
-        // Entity's center is hidden behind y=15 wall, but its top corners peek into y=17 -> visible
-        assert!(!grid.is_aabb_occluded([5.5, 10.5, 5.5], [-25.0, 10.0, 5.0], [-23.0, 17.5, 7.0]));
+        // Entity's center is hidden behind y=15 wall, while its top corners rise into y=19.5 -> visible
+        assert!(grid.is_ray_occluded([5.5, 15.9, 5.5], [-24.0, 13.75, 6.0]));
+        assert!(!grid.is_aabb_occluded([5.5, 15.9, 5.5], [-25.0, 10.0, 5.0], [-23.0, 19.5, 7.0]));
         // Out-of-grid-range ray (>8 chunks horizontally) returns false cleanly without panicking
         assert!(!grid.is_ray_occluded([5.5, 5.5, 5.5], [500.5, 5.5, 5.5]));
     }
