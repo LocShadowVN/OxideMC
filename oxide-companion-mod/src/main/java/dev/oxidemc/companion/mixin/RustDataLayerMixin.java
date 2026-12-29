@@ -26,6 +26,25 @@ public abstract class RustDataLayerMixin {
     @Shadow
     private int defaultValue;
 
+    @Inject(method = "isEmpty()Z", at = @At("HEAD"), cancellable = true, require = 0)
+    private void oxide$rustIsEmpty(CallbackInfoReturnable<Boolean> cir) {
+        byte[] src = this.data;
+        if (src == null) {
+            cir.setReturnValue(this.defaultValue == 0);
+            return;
+        }
+        if (src.length != 2048 || !OxideCompanionMod.isFastReady()) {
+            return;
+        }
+        try {
+            boolean empty = OxideFastHandles.dataLayerIsEmpty(src);
+            OxideMetrics.incLightOp();
+            cir.setReturnValue(empty);
+        } catch (Throwable ignored) {
+            // Fall back cleanly to vanilla Java
+        }
+    }
+
     @Inject(method = "getData()[B", at = @At("HEAD"), cancellable = true, require = 0)
     private void oxide$rustMaterializeData(CallbackInfoReturnable<byte[]> cir) {
         if (this.data != null || this.defaultValue == 0) {

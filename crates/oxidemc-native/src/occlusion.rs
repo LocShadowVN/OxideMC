@@ -447,6 +447,16 @@ impl WorldOcclusionGrid {
         };
 
         let cur_epoch = self.epoch.load(Ordering::Acquire);
+        let start_sx = x >> 4;
+        let start_sy = y >> 4;
+        let start_sz = z >> 4;
+        let max_steps = end_x
+            .saturating_sub(x)
+            .saturating_abs()
+            .saturating_add(end_y.saturating_sub(y).saturating_abs())
+            .saturating_add(end_z.saturating_sub(z).saturating_abs())
+            .saturating_add(2)
+            .min(192);
 
         // Cache active section pointer + seqlock snapshot across consecutive steps inside the same 16³ section
         let mut cur_sx = i32::MIN;
@@ -456,7 +466,7 @@ impl WorldOcclusionGrid {
         // `None` skips all memory loads for uniform-air/uncached sections!
         let mut cur_mixed: Option<(&AtomicSectionSlot, u32)> = None;
 
-        for _ in 0..256 {
+        for _ in 0..max_steps {
             if t_max_x < t_max_y {
                 if t_max_x < t_max_z {
                     if t_max_x > 1.0 {
@@ -493,6 +503,12 @@ impl WorldOcclusionGrid {
             let sy = y >> 4;
             let sz = z >> 4;
             if sx != cur_sx || sy != cur_sy || sz != cur_sz {
+                if sx.saturating_sub(start_sx).saturating_abs() > 8
+                    || sz.saturating_sub(start_sz).saturating_abs() > 8
+                    || sy.saturating_sub(start_sy).saturating_abs() > 4
+                {
+                    return false;
+                }
                 cur_sx = sx;
                 cur_sy = sy;
                 cur_sz = sz;
@@ -550,15 +566,16 @@ impl WorldOcclusionGrid {
         if !self.is_ray_occluded(cam, [cx, cy, cz]) {
             return false;
         }
+        // Check top corners first so entities peeking over a wall fast-exit as visible.
         let corners = [
-            [min[0], min[1], min[2]],
-            [max[0], min[1], min[2]],
             [min[0], max[1], min[2]],
             [max[0], max[1], min[2]],
-            [min[0], min[1], max[2]],
-            [max[0], min[1], max[2]],
             [min[0], max[1], max[2]],
             [max[0], max[1], max[2]],
+            [min[0], min[1], min[2]],
+            [max[0], min[1], min[2]],
+            [min[0], min[1], max[2]],
+            [max[0], min[1], max[2]],
         ];
         for c in corners {
             if !self.is_ray_occluded(cam, c) {
@@ -634,5 +651,22 @@ mod tests {
         assert!(grid.is_ray_occluded([1.5, 8.5, 8.5], [10.5, 8.5, 8.5]));
         assert!(!grid.is_ray_occluded([1.5, 8.5, 2.5], [2.5, 8.5, 12.5]));
         assert!(!grid.is_ray_occluded([f32::NAN, 8.5, 8.5], [10.5, 8.5, 8.5]));
+    }
+
+    #[test]
+    fn aabb_top_corner_fast_exit_and_out_of_range_ray_safety() {
+        let grid = WorldOcclusionGrid::default();
+        // Low wall at chunk (-1, 0, 0) y in [0, 15], clear sky above at y in [16, 31]
+        grid.set_section_uniform(-1, 0, 0, true);
+        grid.set_section_uniform(-1, 1, 0, false);
+        grid.set_section_uniform(0, 0, 0, false);
+        grid.set_section_uniform(0, 1, 0, false);
+        grid.set_section_uniform(-2, 0, 0, false);
+        grid.set_section_uniform(-2, 1, 0, false);
+
+        // Entity's center is hidden behind y=15 wall, but its top corners peek into y=17 -> visible
+        assert!(!grid.is_aabb_occluded([5.5, 10.5, 5.5], [-25.0, 10.0, 5.0], [-23.0, 17.5, 7.0]));
+        // Out-of-grid-range ray (>8 chunks horizontally) returns false cleanly without panicking
+        assert!(!grid.is_ray_occluded([5.5, 5.5, 5.5], [500.5, 5.5, 5.5]));
     }
 }

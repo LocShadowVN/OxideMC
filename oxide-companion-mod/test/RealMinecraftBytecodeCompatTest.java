@@ -252,6 +252,7 @@ public final class RealMinecraftBytecodeCompatTest {
                 && (hasMethod(cn, "setFirstAvailable", "(III)V") || hasMethod(cn, "setHeight", "(III)V"))
                 && hasField(cn, "isOpaque", "Ljava/util/function/Predicate;");
             case "RustDataLayerMixin" -> hasField(cn, "data", "[B") && hasField(cn, "defaultValue", "I")
+                && hasMethod(cn, "isEmpty", "()Z")
                 && hasMethod(cn, "getData", "()[B") && hasMethod(cn, "copy", "()Lnet/minecraft/world/level/chunk/DataLayer;")
                 && hasMethod(cn, "<init>", "(I)V") && hasMethod(cn, "<init>", "([B)V");
             case "RustPerlinNoiseMixin" -> !isMc264FloatNoise && hasMethod(cn, "getValue", "(DDD)D") && hasFieldName(cn, "noiseLevels") && hasFieldName(cn, "amplitudes") && hasField(cn, "lowestFreqInputFactor", "D") && hasField(cn, "lowestFreqValueFactor", "D");
@@ -270,8 +271,8 @@ public final class RealMinecraftBytecodeCompatTest {
                 && hasField(cn, "xzMultiplier", "D") && hasField(cn, "yMultiplier", "D") && hasField(cn, "xzFactor", "D") && hasField(cn, "yFactor", "D") && hasField(cn, "smearScaleMultiplier", "D");
             case "RustPerlinSimplexNoiseMixin" -> !isMc264FloatNoise && hasMethod(cn, "getValue", "(DDZ)D") && hasFieldName(cn, "noiseLevels") && hasField(cn, "highestFreqInputFactor", "D") && hasField(cn, "highestFreqValueFactor", "D");
             case "RustSimplexNoiseMixin" -> !isMc264FloatNoise && hasMethod(cn, "getValue", "(DD)D") && hasMethod(cn, "getValue", "(DDD)D") && hasField(cn, "p", "[I");
-            case "RustBiomeVoronoiMixin" -> !hasMethod(cn, "getBiome", "(III)Lnet/minecraft/core/Holder;") && hasMethod(cn, "getBiome", "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;") && hasFieldName(cn, "noiseBiomeSource") && hasField(cn, "biomeZoomSeed", "J");
-            case "RustBiomeVoronoiV2Mixin" -> hasMethod(cn, "getBiome", "(III)Lnet/minecraft/core/Holder;") && hasFieldName(cn, "noiseBiomeSource") && hasField(cn, "biomeZoomSeed", "J");
+            case "RustBiomeVoronoiMixin" -> !hasLithium && !hasMethod(cn, "getBiome", "(III)Lnet/minecraft/core/Holder;") && hasMethod(cn, "getBiome", "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;") && hasFieldName(cn, "noiseBiomeSource") && hasField(cn, "biomeZoomSeed", "J");
+            case "RustBiomeVoronoiV2Mixin" -> !hasLithium && hasMethod(cn, "getBiome", "(III)Lnet/minecraft/core/Holder;") && hasFieldName(cn, "noiseBiomeSource") && hasField(cn, "biomeZoomSeed", "J");
             case "RustEntityOcclusionMixin" -> !hasEntityCulling && hasMethod(cn, "shouldRender", "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDD)Z");
             case "RustEntityOcclusionV2Mixin" -> !hasEntityCulling && hasMethod(cn, "shouldRender", "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDDF)Z");
             case "RustBlockEntityOcclusionMixin" -> !hasEntityCulling && hasMethod(cn, "tryExtractRenderState", "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;)Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;");
@@ -334,6 +335,10 @@ public final class RealMinecraftBytecodeCompatTest {
                     boolean enVanilla = wouldEnable(spec, mcJar, false, false, false);
                     boolean enLithium = wouldEnable(spec, mcJar, true, false, false);
                     if (enLithium && (spec.shortName.equals("RustChunkSectionCountsMixin") || spec.shortName.equals("RustChunkSectionCountsV2Mixin"))) {
+                        failures.add("FATAL: " + spec.shortName + " enabled alongside Lithium on " + mcJarPath);
+                        jarFailures++;
+                    }
+                    if (enLithium && (spec.shortName.equals("RustBiomeVoronoiMixin") || spec.shortName.equals("RustBiomeVoronoiV2Mixin"))) {
                         failures.add("FATAL: " + spec.shortName + " enabled alongside Lithium on " + mcJarPath);
                         jarFailures++;
                     }

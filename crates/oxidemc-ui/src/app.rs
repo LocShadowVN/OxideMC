@@ -5,9 +5,10 @@ use chrono::Utc;
 use iced::widget::{column, container, image, row, text, text_editor};
 use iced::{Element, Length, Subscription, Task, Theme};
 use oxidemc_boost::{
-    BoostPreset, HardwareProfile, OxideStackReport, apply_plan_to_launch_spec,
-    build_runtime_plan_with_options, install_oxide_fps_stack, invalidate_aot_cache,
-    locate_companion_mod_jar, locate_native_bridge_lib, sync_companion_mod_for_mc,
+    BoostPreset, HardwareProfile, OxideStackReport, apply_launch_safe_tweaks,
+    apply_plan_to_launch_spec, build_runtime_plan_with_options, install_oxide_fps_stack,
+    invalidate_aot_cache, locate_companion_mod_jar, locate_native_bridge_lib, recommended_preset,
+    recommended_window_size, sync_companion_mod_for_mc,
 };
 use oxidemc_core::auth::{
     Account, AccountStore, DeviceCodeResponse, DevicePollStatus, poll_microsoft_device_flow,
@@ -513,11 +514,16 @@ impl OxideApp {
             }
         });
 
-        let config = LauncherConfig::load(&ctx.paths.config_file()).unwrap_or_default();
+        let config_existed = ctx.paths.config_file().exists();
+        let mut config = LauncherConfig::load(&ctx.paths.config_file()).unwrap_or_default();
         let accounts = AccountStore::load(&ctx.paths.accounts_file()).unwrap_or_default();
         let instances = InstanceManager::new(&ctx.paths).list().unwrap_or_default();
         let script_store = ScriptStore::load(&ctx.paths).unwrap_or_default();
         let hardware = HardwareProfile::detect();
+        if !config_existed && hardware.is_low_end_hardware() {
+            config.boost_preset = recommended_preset(&hardware).key().to_string();
+            let _ = config.save(&ctx.paths.config_file());
+        }
         // Discover Java runtimes asynchronously on background pool so launcher opens instantly (<150ms on Windows/Linux)
         let java_runtimes = Vec::new();
         let java_health = Vec::new();
@@ -1218,12 +1224,37 @@ impl OxideApp {
                 }
                 if boost_active {
                     let hw = HardwareProfile::detect();
+                    let active_preset = BoostPreset::from_key(&config.boost_preset);
+                    if let Ok(tweaked) =
+                        apply_launch_safe_tweaks(&spec.working_dir, &hw, active_preset)
+                        && !tweaked.is_empty()
+                    {
+                        let _ = log_tx.send(GameLogEntry::system(format!(
+                            "[OxideBoost] Applied low-end launch tweaks ({})",
+                            tweaked.join(", ")
+                        )));
+                    }
+                    if fresh_inst.window_width.is_none()
+                        && fresh_inst.window_height.is_none()
+                        && !fresh_inst.fullscreen
+                        && !spec.game_args.iter().any(|a| a == "--width")
+                        && let Some((w, h)) = recommended_window_size(&hw, active_preset)
+                    {
+                        spec.game_args.push("--width".to_string());
+                        spec.game_args.push(w.to_string());
+                        spec.game_args.push("--height".to_string());
+                        spec.game_args.push(h.to_string());
+                        let _ = log_tx.send(GameLogEntry::system(
+                            "[OxideBoost] Auto 720p window (1280x720) applied for Potato PC / low-end iGPU (override anytime in Edit Instance)"
+                                .to_string(),
+                        ));
+                    }
                     let plan = build_runtime_plan_with_options(
                         &hw,
                         spec.java_major,
                         max_ram,
                         &spec.working_dir,
-                        BoostPreset::from_key(&config.boost_preset),
+                        active_preset,
                         config.enable_aot_cache,
                     );
                     apply_plan_to_launch_spec(&mut spec, &plan);
@@ -2145,12 +2176,12 @@ impl OxideApp {
                     StatusKind::Info,
                     if vi {
                         format!(
-                            "OxideBoost đang cài bộ Ultra-FPS (Sodium/Lithium/ImmediatelyFast/FerriteCore/EntityCulling/ModernFix) & tối ưu config cho '{}'...",
+                            "OxideBoost đang cài bộ Ultra-FPS (Sodium/Lithium/ImmediatelyFast/FerriteCore/MoreCulling/BadOptimizations/DynamicFPS/Krypton) & tối ưu config cho '{}'...",
                             inst.name
                         )
                     } else {
                         format!(
-                            "OxideBoost installing Ultra-FPS stack (Sodium/Lithium/ImmediatelyFast/FerriteCore/EntityCulling/ModernFix) & tuning configs for '{}'...",
+                            "OxideBoost installing Ultra-FPS stack (Sodium/Lithium/ImmediatelyFast/FerriteCore/MoreCulling/BadOptimizations/DynamicFPS/Krypton) & tuning configs for '{}'...",
                             inst.name
                         )
                     },
@@ -2387,6 +2418,15 @@ impl OxideApp {
                 let lang = self.lang();
                 self.config.boost_preset = preset.key().to_string();
                 let _ = self.config.save(&self.ctx.paths.config_file());
+                if preset == BoostPreset::PotatoPc
+                    && let Some(inst) = self.selected_instance().cloned()
+                {
+                    let _ = apply_launch_safe_tweaks(
+                        &inst.game_dir(&self.ctx.paths),
+                        &self.hardware,
+                        preset,
+                    );
+                }
                 self.set_banner(
                     StatusKind::Success,
                     if vi {

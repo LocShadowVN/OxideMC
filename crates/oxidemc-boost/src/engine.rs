@@ -32,6 +32,14 @@ pub const OXIDE_ULTRA_FPS_MODS: &[(&str, &str)] = &[
         "badoptimizations",
         "Skips redundant client lightmap, sky & telemetry overhead",
     ),
+    (
+        "dynamic-fps",
+        "Reduces GPU/CPU load while tabbed out or idle",
+    ),
+    (
+        "krypton",
+        "Native Netty packet & compression stack optimization",
+    ),
 ];
 
 /// Java mods only installed on legacy MC versions (<26.x) where OxideEngine's Rust Mixins are inactive.
@@ -149,36 +157,18 @@ pub async fn install_oxide_fps_stack(
     })
 }
 
-/// Write hardware-calibrated performance configs without changing vanilla gameplay mechanics.
-pub fn apply_zero_impact_configs(
-    instance_dir: &Path,
-    hw: &HardwareProfile,
-    preset: BoostPreset,
-) -> CoreResult<Vec<String>> {
-    let config_dir = instance_dir.join("config");
-    std::fs::create_dir_all(&config_dir)?;
-    let mut written = Vec::new();
-
+fn build_sodium_config_json(hw: &HardwareProfile, preset: BoostPreset) -> serde_json::Value {
     let low_end = preset == BoostPreset::PotatoPc || hw.is_low_end_hardware();
-
-    // 1. Hardware-tuned Sodium options (always refreshes when clicking Optimize FPS so stale defaults are upgraded)
-    let sodium_cfg = config_dir.join("sodium-options.json");
     let chunk_threads = if preset == BoostPreset::PotatoPc || hw.cpu_threads <= 4 {
         1
     } else {
         hw.recommended_chunk_threads()
     };
-    let render_ahead = if low_end { 1 } else { 3 };
-    let cloud_quality = if preset == BoostPreset::PotatoPc {
-        "OFF"
-    } else if low_end {
-        "FAST"
-    } else {
-        "DEFAULT"
-    };
+    let render_ahead = if low_end { 2 } else { 3 };
+    let cloud_quality = if low_end { "OFF" } else { "DEFAULT" };
     let leaves_quality = if low_end { "FAST" } else { "DEFAULT" };
     let weather_quality = if low_end { "FAST" } else { "DEFAULT" };
-    let json = serde_json::json!({
+    serde_json::json!({
         "quality": {
             "cloud_quality": cloud_quality,
             "weather_quality": weather_quality,
@@ -203,7 +193,83 @@ pub fn apply_zero_impact_configs(
             "has_cleared_donation_button": true,
             "has_seen_donation_prompt": true
         }
-    });
+    })
+}
+
+fn upsert_options_txt(instance_dir: &Path, pairs: &[(&str, &str)]) -> CoreResult<()> {
+    let options_path = instance_dir.join("options.txt");
+    let existing = if options_path.exists() {
+        std::fs::read_to_string(&options_path).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let mut lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
+    for (k, v) in pairs {
+        let prefix = format!("{k}:");
+        let replacement = format!("{k}:{v}");
+        if let Some(slot) = lines.iter_mut().find(|l| l.starts_with(&prefix)) {
+            *slot = replacement;
+        } else {
+            lines.push(replacement);
+        }
+    }
+    std::fs::write(&options_path, format!("{}\n", lines.join("\n")))?;
+    Ok(())
+}
+
+/// Non-destructive launch-time tweaks for low-end / Potato PC systems.
+/// Never overwrites an existing Sodium config or custom render/simulation distances.
+pub fn apply_launch_safe_tweaks(
+    instance_dir: &Path,
+    hw: &HardwareProfile,
+    preset: BoostPreset,
+) -> CoreResult<Vec<String>> {
+    if preset != BoostPreset::PotatoPc && !hw.is_low_end_hardware() {
+        return Ok(Vec::new());
+    }
+    let mut written = Vec::new();
+    let config_dir = instance_dir.join("config");
+    let sodium_cfg = config_dir.join("sodium-options.json");
+    if !sodium_cfg.exists() {
+        std::fs::create_dir_all(&config_dir)?;
+        let json = build_sodium_config_json(hw, preset);
+        std::fs::write(&sodium_cfg, serde_json::to_string_pretty(&json)?)?;
+        written.push("config/sodium-options.json".to_string());
+    }
+    std::fs::create_dir_all(instance_dir)?;
+    let pairs: &[(&str, &str)] = if preset == BoostPreset::PotatoPc {
+        &[
+            ("menuBackgroundBlurriness", "0"),
+            ("prioritizeChunkUpdates", "0"),
+            ("renderClouds", "\"false\""),
+            ("cloudStatus", "\"off\""),
+        ]
+    } else {
+        &[
+            ("menuBackgroundBlurriness", "0"),
+            ("prioritizeChunkUpdates", "0"),
+        ]
+    };
+    upsert_options_txt(instance_dir, pairs)?;
+    written.push("options.txt".to_string());
+    Ok(written)
+}
+
+/// Write hardware-calibrated performance configs without changing vanilla gameplay mechanics.
+pub fn apply_zero_impact_configs(
+    instance_dir: &Path,
+    hw: &HardwareProfile,
+    preset: BoostPreset,
+) -> CoreResult<Vec<String>> {
+    let config_dir = instance_dir.join("config");
+    std::fs::create_dir_all(&config_dir)?;
+    let mut written = Vec::new();
+
+    let low_end = preset == BoostPreset::PotatoPc || hw.is_low_end_hardware();
+
+    // 1. Hardware-tuned Sodium options (always refreshes when clicking Optimize FPS so stale defaults are upgraded)
+    let sodium_cfg = config_dir.join("sodium-options.json");
+    let json = build_sodium_config_json(hw, preset);
     std::fs::write(&sodium_cfg, serde_json::to_string_pretty(&json)?)?;
     written.push("config/sodium-options.json".to_string());
 
@@ -222,14 +288,35 @@ pub fn apply_zero_impact_configs(
         written.push("config/immediatelyfast.json".to_string());
     }
 
-    // 3. Hardware-calibrated options.txt updates (updates existing keys in-place so Optimize FPS works on existing instances!)
-    let options_path = instance_dir.join("options.txt");
-    let existing = if options_path.exists() {
-        std::fs::read_to_string(&options_path).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let mut lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
+    // 3. MoreCulling & BadOptimizations zero-impact defaults
+    let mc_cfg = config_dir.join("moreculling.toml");
+    if !mc_cfg.exists() || low_end {
+        let leaves_mode = if low_end { "FAST" } else { "DEFAULT" };
+        let toml_body = format!(
+            "enableSodiumMenu = true\nuseBlockStateCulling = true\nuseCustomItemFrameRenderer = true\nitemFrameMapCulling = true\nuseItemFrameLOD = true\nuseItemFrame3FaceCulling = true\nleavesCullingMode = \"{leaves_mode}\"\n"
+        );
+        std::fs::write(&mc_cfg, toml_body)?;
+        written.push("config/moreculling.toml".to_string());
+    }
+    let badopt_cfg = config_dir.join("badoptimizations.txt");
+    if !badopt_cfg.exists() {
+        let body = "\
+enable_lightmap_caching=true
+enable_sky_color_caching=true
+enable_entity_flag_caching=true
+enable_debug_renderer_disable_if_not_needed=true
+enable_particle_manager_optimization=true
+enable_toast_optimizations=true
+enable_sky_angle_caching_in_worldrenderer=true
+enable_block_entity_renderer_caching=true
+enable_remove_redundant_fov_calculations=true
+enable_remove_tutorial_if_not_demo=true
+";
+        std::fs::write(&badopt_cfg, body)?;
+        written.push("config/badoptimizations.txt".to_string());
+    }
+
+    // 4. Hardware-calibrated options.txt updates (updates existing keys in-place so Optimize FPS works on existing instances!)
     let pairs: &[(&str, &str)] = if preset == BoostPreset::PotatoPc {
         &[
             ("enableVsync", "false"),
@@ -242,6 +329,12 @@ pub fn apply_zero_impact_configs(
             ("cutoutLeaves", "false"),
             ("improvedTransparency", "false"),
             ("chunkSectionFadeInTime", "0.0"),
+            ("menuBackgroundBlurriness", "0"),
+            ("prioritizeChunkUpdates", "0"),
+            ("maxAnisotropyBit", "0"),
+            ("cloudRange", "2"),
+            ("weatherRadius", "3"),
+            ("inactivityFpsLimit", "\"afk\""),
             ("renderClouds", "\"false\""),
             ("cloudStatus", "\"off\""),
             ("ao", "false"),
@@ -262,8 +355,14 @@ pub fn apply_zero_impact_configs(
             ("cutoutLeaves", "false"),
             ("improvedTransparency", "false"),
             ("chunkSectionFadeInTime", "0.0"),
-            ("renderClouds", "\"fast\""),
-            ("cloudStatus", "\"fast\""),
+            ("menuBackgroundBlurriness", "0"),
+            ("prioritizeChunkUpdates", "0"),
+            ("maxAnisotropyBit", "0"),
+            ("cloudRange", "2"),
+            ("weatherRadius", "5"),
+            ("inactivityFpsLimit", "\"afk\""),
+            ("renderClouds", "\"false\""),
+            ("cloudStatus", "\"off\""),
             ("ao", "false"),
             ("biomeBlendRadius", "0"),
             ("mipmapLevels", "0"),
@@ -274,16 +373,7 @@ pub fn apply_zero_impact_configs(
     } else {
         &[("enableVsync", "false"), ("maxFps", "260")]
     };
-    for (k, v) in pairs {
-        let prefix = format!("{k}:");
-        let replacement = format!("{k}:{v}");
-        if let Some(slot) = lines.iter_mut().find(|l| l.starts_with(&prefix)) {
-            *slot = replacement;
-        } else {
-            lines.push(replacement);
-        }
-    }
-    std::fs::write(&options_path, format!("{}\n", lines.join("\n")))?;
+    upsert_options_txt(instance_dir, pairs)?;
     written.push("options.txt".to_string());
 
     Ok(written)
@@ -305,7 +395,9 @@ mod tests {
             has_gamemode: true,
         };
         let files = apply_zero_impact_configs(tmp.path(), &hw, BoostPreset::UltraFps).unwrap();
-        assert_eq!(files.len(), 3);
+        assert_eq!(files.len(), 5);
+        assert!(tmp.path().join("config/moreculling.toml").is_file());
+        assert!(tmp.path().join("config/badoptimizations.txt").is_file());
 
         let sodium_raw =
             std::fs::read_to_string(tmp.path().join("config/sodium-options.json")).unwrap();
@@ -338,16 +430,45 @@ mod tests {
             std::fs::read_to_string(tmp.path().join("config/sodium-options.json")).unwrap();
         let sodium: serde_json::Value = serde_json::from_str(&sodium_raw).unwrap();
         assert_eq!(sodium["performance"]["chunk_builder_threads"], 1);
-        assert_eq!(sodium["advanced"]["cpu_render_ahead_limit"], 1);
+        assert_eq!(sodium["advanced"]["cpu_render_ahead_limit"], 2);
+        assert_eq!(sodium["quality"]["cloud_quality"], "OFF");
         assert_eq!(sodium["quality"]["leaves_quality"], "FAST");
 
         let opts = std::fs::read_to_string(tmp.path().join("options.txt")).unwrap();
         assert!(opts.contains("renderDistance:6"));
         assert!(opts.contains("simulationDistance:5"));
+        assert!(opts.contains("menuBackgroundBlurriness:0"));
+        assert!(opts.contains("prioritizeChunkUpdates:0"));
         assert!(opts.contains("ao:false"));
         assert!(opts.contains("graphicsPreset:\"fast\""));
         assert!(opts.contains("cutoutLeaves:false"));
         assert!(!opts.contains("renderDistance:12"));
+    }
+
+    #[test]
+    fn launch_safe_tweaks_preserves_custom_render_distance() {
+        let tmp = tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("options.txt"),
+            "renderDistance:14\nsimulationDistance:10\n",
+        )
+        .unwrap();
+        let hw = HardwareProfile {
+            cpu_threads: 4,
+            total_ram_mb: 8_192,
+            gpu_vendor: GpuVendor::Intel,
+            has_gamemode: false,
+        };
+        let written = apply_launch_safe_tweaks(tmp.path(), &hw, BoostPreset::PotatoPc).unwrap();
+        assert!(written.iter().any(|p| p == "config/sodium-options.json"));
+        assert!(written.iter().any(|p| p == "options.txt"));
+
+        let opts = std::fs::read_to_string(tmp.path().join("options.txt")).unwrap();
+        assert!(opts.contains("renderDistance:14"));
+        assert!(opts.contains("simulationDistance:10"));
+        assert!(opts.contains("menuBackgroundBlurriness:0"));
+        assert!(opts.contains("prioritizeChunkUpdates:0"));
+        assert!(opts.contains("cloudStatus:\"off\""));
     }
 
     #[test]

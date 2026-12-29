@@ -93,16 +93,22 @@ public final class OxideThreadGovernor {
         if ("Render thread".equals(name)) {
             return Thread.NORM_PRIORITY + 1;
         }
+        if ("Server thread".equals(name)) {
+            return Thread.NORM_PRIORITY;
+        }
         if (name.startsWith("Download-")) {
             return Thread.NORM_PRIORITY - 2;
         }
         // Only gently nudge background workers on <=4-thread CPUs; never drop to MIN_PRIORITY!
         if (lowCoreCpu) {
             if (name.startsWith("Worker-Main")
+                || name.startsWith("Worker-Bootstrap")
                 || name.startsWith("IO-Worker")
                 || name.startsWith("Chunk Render Task Executor")
                 || name.startsWith("Chunk-Builder")
-                || name.startsWith("Sodium-")) {
+                || name.startsWith("Sodium-")
+                || name.startsWith("ForkJoinPool")
+                || name.startsWith("c2me")) {
                 return Thread.NORM_PRIORITY - 1;
             }
         }

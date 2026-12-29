@@ -241,6 +241,24 @@ pub struct OxideRuntimePlan {
     pub summary_notes: Vec<String>,
 }
 
+/// Pick the best default OxideBoost preset for the detected host hardware.
+pub fn recommended_preset(hw: &HardwareProfile) -> BoostPreset {
+    if hw.is_low_end_hardware() {
+        BoostPreset::PotatoPc
+    } else {
+        BoostPreset::UltraFps
+    }
+}
+
+/// Suggest an initial window resolution when running Potato PC on low-end / iGPU hardware.
+pub fn recommended_window_size(hw: &HardwareProfile, preset: BoostPreset) -> Option<(u32, u32)> {
+    if preset == BoostPreset::PotatoPc && hw.is_low_end_hardware() {
+        Some((1280, 720))
+    } else {
+        None
+    }
+}
+
 /// Build a hardware-aware, zero-gameplay-impact runtime optimization plan for a launch.
 pub fn build_runtime_plan(
     hw: &HardwareProfile,
@@ -369,6 +387,13 @@ pub fn build_runtime_plan_with_options(
     }
 
     // 3. Universal safe throughput & fast-boot flags
+    if hw.cpu_threads <= 4 {
+        jvm.push("-XX:CICompilerCount=2".to_string());
+        notes.push(
+            "Low-core JIT cap (-XX:CICompilerCount=2) reduces frame-time spikes on <=4-thread CPUs"
+                .to_string(),
+        );
+    }
     jvm.push("-XX:+PerfDisableSharedMem".to_string());
     // Prefer IPv4 in Java networking to avoid 21-second Windows dual-stack IPv6 SYN timeouts on Mojang/mod checks
     jvm.push("-Djava.net.preferIPv4Stack=true".to_string());
@@ -429,6 +454,13 @@ pub fn build_runtime_plan_with_options(
                     BoostPreset::UltraFps | BoostPreset::LowLatency | BoostPreset::PotatoPc
                 ) {
                     env.insert("vblank_mode".into(), "0".into());
+                    env.insert("MESA_NO_ERROR".into(), "1".into());
+                }
+                if std::env::var_os("MESA_SHADER_CACHE_DISABLE").is_none() {
+                    env.insert("MESA_SHADER_CACHE_DISABLE".into(), "false".into());
+                }
+                if std::env::var_os("MESA_SHADER_CACHE_MAX_SIZE").is_none() {
+                    env.insert("MESA_SHADER_CACHE_MAX_SIZE".into(), "2G".into());
                 }
                 if hw.is_low_end_hardware() && preset != BoostPreset::PotatoPc {
                     notes.push(
@@ -494,6 +526,7 @@ pub fn apply_plan_to_launch_spec(spec: &mut LaunchSpec, plan: &OxideRuntimePlan)
         "-XX:+UseSerialGC",
         "-XX:ParallelGCThreads=",
         "-XX:ConcGCThreads=",
+        "-XX:CICompilerCount=",
         "-XX:+ParallelRefProcEnabled",
         "-XX:+UnlockExperimentalVMOptions",
         "-XX:+DisableExplicitGC",
@@ -843,5 +876,48 @@ mod tests {
         assert!(!is_companion_supported_mc_version("1.8.9"));
         assert!(!is_companion_supported_mc_version("25w14a"));
         assert!(!is_companion_supported_mc_version(""));
+    }
+
+    #[test]
+    fn recommended_preset_and_window_scale_for_low_end() {
+        let low = HardwareProfile {
+            cpu_threads: 4,
+            total_ram_mb: 8_192,
+            gpu_vendor: GpuVendor::Intel,
+            has_gamemode: false,
+        };
+        let high = HardwareProfile {
+            cpu_threads: 12,
+            total_ram_mb: 32_768,
+            gpu_vendor: GpuVendor::Nvidia,
+            has_gamemode: true,
+        };
+        assert_eq!(recommended_preset(&low), BoostPreset::PotatoPc);
+        assert_eq!(recommended_preset(&high), BoostPreset::UltraFps);
+        assert_eq!(
+            recommended_window_size(&low, BoostPreset::PotatoPc),
+            Some((1280, 720))
+        );
+        assert_eq!(recommended_window_size(&low, BoostPreset::UltraFps), None);
+        assert_eq!(recommended_window_size(&high, BoostPreset::PotatoPc), None);
+    }
+
+    #[test]
+    fn low_core_plan_caps_jit_and_sets_mesa_flags() {
+        let tmp = tempdir().unwrap();
+        let hw = HardwareProfile {
+            cpu_threads: 4,
+            total_ram_mb: 8_192,
+            gpu_vendor: GpuVendor::Intel,
+            has_gamemode: false,
+        };
+        let plan = build_runtime_plan(&hw, 25, 4096, tmp.path(), BoostPreset::PotatoPc);
+        assert!(
+            plan.extra_jvm_args
+                .iter()
+                .any(|a| a == "-XX:CICompilerCount=2")
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(plan.env_vars.get("MESA_NO_ERROR").map(String::as_str), Some("1"));
     }
 }

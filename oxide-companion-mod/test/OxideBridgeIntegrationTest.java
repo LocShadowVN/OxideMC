@@ -233,6 +233,10 @@ public final class OxideBridgeIntegrationTest {
         MockManagerModern mgrModern = new MockManagerModern((x, y, z) -> (x == -4 && y == 5 && z == -6) ? sentinelB : null);
         check(OxideBiomeBridge.getNoiseBiome(mgrLegacy, 1, 2, 3) == sentinelA, "OxideBiomeBridge legacy resolver mismatch");
         check(OxideBiomeBridge.getNoiseBiome(mgrModern, -4, 5, -6) == sentinelB, "OxideBiomeBridge modern resolver mismatch");
+        OxideBiomeBridge.BoundSource boundLegacy = OxideBiomeBridge.bind(mgrLegacy);
+        OxideBiomeBridge.BoundSource boundModern = OxideBiomeBridge.bind(mgrModern);
+        check(boundLegacy != null && OxideBiomeBridge.getNoiseBiome(boundLegacy, 1, 2, 3) == sentinelA, "OxideBiomeBridge bind legacy mismatch");
+        check(boundModern != null && OxideBiomeBridge.getNoiseBiome(boundModern, -4, 5, -6) == sentinelB, "OxideBiomeBridge bind modern mismatch");
 
         System.out.println("[OxideBridgeTest] PASS: all ABI v8 Java<->Rust FFM kernels, BiomeBridge & Mixin ABI guards verified!");
 

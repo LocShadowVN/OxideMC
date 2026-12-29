@@ -10,6 +10,7 @@ import net.minecraft.world.level.biome.Biome;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -23,6 +24,12 @@ public abstract class RustBiomeVoronoiMixin {
     @Shadow
     @Final
     private long biomeZoomSeed;
+
+    @Unique
+    private OxideBiomeBridge.BoundSource oxide$boundSource;
+
+    @Unique
+    private boolean oxide$boundChecked;
 
     @Inject(
         method = "getBiome(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;",
@@ -40,6 +47,18 @@ public abstract class RustBiomeVoronoiMixin {
                 return;
             }
         }
+        OxideBiomeBridge.BoundSource bound = this.oxide$boundSource;
+        if (bound == null) {
+            if (this.oxide$boundChecked) {
+                return;
+            }
+            bound = OxideBiomeBridge.bind(this);
+            this.oxide$boundSource = bound;
+            this.oxide$boundChecked = true;
+            if (bound == null) {
+                return;
+            }
+        }
         try {
             int bx = pos.getX();
             int by = pos.getY();
@@ -48,7 +67,7 @@ public abstract class RustBiomeVoronoiMixin {
             int qx = ((bx - 2) >> 2) + ((corner & 4) != 0 ? 1 : 0);
             int qy = ((by - 2) >> 2) + ((corner & 2) != 0 ? 1 : 0);
             int qz = ((bz - 2) >> 2) + ((corner & 1) != 0 ? 1 : 0);
-            Holder<Biome> biome = OxideBiomeBridge.getNoiseBiome(this, qx, qy, qz);
+            Holder<Biome> biome = OxideBiomeBridge.getNoiseBiome(bound, qx, qy, qz);
             if (biome != null) {
                 OxideMetrics.incVoronoiBiome();
                 cir.setReturnValue(biome);

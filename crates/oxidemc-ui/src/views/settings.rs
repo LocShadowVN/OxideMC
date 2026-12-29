@@ -493,8 +493,8 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
             .wrapping(text::Wrapping::WordOrGlyph),
             toggler(app.config.auto_sync_companion_mod)
                 .label(i18n.t(
-                    "Auto-sync OxideEngine Rust Mod (MC 26.x+ / Java 22+ FFM + 21 Active Mixins + F3 HUD)",
-                    "Tự đồng bộ Mod Rust OxideEngine (MC 26.x+ / Java 22+ FFM + 20 Mixin Rust + HUD F3)"
+                    "Auto-sync OxideEngine Rust Mod (MC 26.x+ / Java 22+ FFM + 24 Adaptive Mixins + F3 HUD)",
+                    "Tự đồng bộ Mod Rust OxideEngine (MC 26.x+ / Java 22+ FFM + 24 Mixin Rust tự thích ứng + HUD F3)"
                 ))
                 .on_toggle(Message::AutoSyncCompanionToggled),
             container(

@@ -206,11 +206,12 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         if (!hasField(cn, "data", "[B") || !hasField(cn, "defaultValue", "I")) {
             return "no-field:data/defaultValue";
         }
-        if (!hasMethod(cn, "getData", "()[B")
+        if (!hasMethod(cn, "isEmpty", "()Z")
+            || !hasMethod(cn, "getData", "()[B")
             || !hasMethod(cn, "copy", "()Lnet/minecraft/world/level/chunk/DataLayer;")
             || !hasMethod(cn, "<init>", "(I)V")
             || !hasMethod(cn, "<init>", "([B)V")) {
-            return "no-method:getData/copy";
+            return "no-method:isEmpty/getData/copy";
         }
         return null;
     }
@@ -419,9 +420,9 @@ public final class OxideMixinPlugin implements IMixinConfigPlugin {
         if (!hasFieldName(cn, "noiseBiomeSource") || !hasField(cn, "biomeZoomSeed", "J")) {
             return "no-field:biome";
         }
-        // Only yield to Lithium if the user explicitly opts out via -Doxidemc.mixin.biome=yield;
-        // default priority=1200 weaves cleanly on top of Lithium's BiomeManager without conflict.
-        if ("yield".equalsIgnoreCase(mode) && isModLoaded("lithium")) {
+        // Yield to Lithium by default (unless -Doxidemc.mixin.biome=force): Lithium's direct inline
+        // BiomeManager avoids per-lookup FFM/reflection indirection on 2M+ biome queries per world session.
+        if (!"force".equalsIgnoreCase(mode) && isModLoaded("lithium")) {
             return "yield:lithium";
         }
         return null;

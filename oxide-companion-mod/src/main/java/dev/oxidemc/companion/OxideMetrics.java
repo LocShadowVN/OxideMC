@@ -23,6 +23,7 @@ public final class OxideMetrics {
 
     private static final LongAdder BITSTORAGE_UNPACKS = new LongAdder();
     private static final LongAdder SECTION_SCANS = new LongAdder();
+    private static final LongAdder SECTIONS_SKIPPED = new LongAdder();
     private static final LongAdder HEIGHTMAPS_PRIMED = new LongAdder();
     private static final LongAdder LIGHT_OPS = new LongAdder();
     private static final LongAdder LIGHT_COMPACTED = new LongAdder();
@@ -50,6 +51,10 @@ public final class OxideMetrics {
 
     public static void incSectionScan() {
         SECTION_SCANS.increment();
+    }
+
+    public static void incSectionSkipped() {
+        SECTIONS_SKIPPED.increment();
     }
 
     public static void incHeightmapPrimed() {
@@ -161,7 +166,8 @@ public final class OxideMetrics {
             ? "Rust ABI v" + OxideNativeBridge.EXPECTED_ABI_VERSION
             : "Passive";
         String dfu = dfuSkipped ? " • LazyDFU" : "";
-        return "\u00a7aOxideEngine v0.13.0 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + ")";
+        String lowCore = Runtime.getRuntime().availableProcessors() <= 4 ? " • Low-Core" : "";
+        return "\u00a7aOxideEngine v0.14.0 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + lowCore + ")";
     }
 
     public static String hudDetails() {
@@ -187,7 +193,9 @@ public final class OxideMetrics {
                 sb.append("(-").append(formatCompact(lightComp)).append(")");
             }
         }
-        sb.append(" • Noise ").append(formatCompact(noise));
+        if (noise > 0L) {
+            sb.append(" • Noise ").append(formatCompact(noise));
+        }
         if (biomes > 0L) {
             sb.append(" • Biomes ").append(formatCompact(biomes));
         }
@@ -206,9 +214,10 @@ public final class OxideMetrics {
             + BLENDED_NOISE_SAMPLES.sum() + SIMPLEX_NOISE_SAMPLES.sum();
         return String.format(
             Locale.ROOT,
-            "Chunks=%s (Scans=%s, HMaps=%s, Light=%s, LightCompacted=%s), Noise=%s (Perlin=%s, Normal=%s, Blended40=%s, Simplex=%s), Biomes=%s, ParticlesCulled=%s, Occluded=%s, ThreadsTuned=%d, LazyDFU=%s",
+            "Chunks=%s (Scans=%s, Skipped=%s, HMaps=%s, Light=%s, LightCompacted=%s), Noise=%s (Perlin=%s, Normal=%s, Blended40=%s, Simplex=%s), Biomes=%s, ParticlesCulled=%s, Occluded=%s, ThreadsTuned=%d, LazyDFU=%s",
             formatCompact(BITSTORAGE_UNPACKS.sum()),
             formatCompact(SECTION_SCANS.sum()),
+            formatCompact(SECTIONS_SKIPPED.sum()),
             formatCompact(HEIGHTMAPS_PRIMED.sum()),
             formatCompact(LIGHT_OPS.sum()),
             formatCompact(LIGHT_COMPACTED.sum()),

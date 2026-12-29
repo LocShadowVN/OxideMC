@@ -2,6 +2,27 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.14.0] — 2026-12-29
+
+### Real-World FPS, Frame-Pacing & Low-End iGPU Overhaul (Diagnosed from MC 26.3 Intel HD 4400 F3 Screenshot)
+- **Eliminated 2.6M Slow `BiomeManager` FFM Crossings (`RustBiomeVoronoi*Mixin` + `OxideBiomeBridge.BoundSource`)**:
+  - `OxideMixinPlugin` now yields both Voronoi mixins to Lithium by default (`yield:lithium`, overridable via `-Doxidemc.mixin.biome=force`) so Lithium's inline Java path handles millions of biome lookups without per-call FFM/reflection overhead.
+  - When Lithium is absent, added `OxideBiomeBridge.bind(...)` caching `noiseBiomeSource` + `MethodHandle` once per `BiomeManager` instance.
+- **C2 Constant-Folded `OxideWorldOcclusion` Hot Path & Dirty-Skip Chunk Scanner**:
+  - Replaced mutable static `MethodHandle` fields with lazy `static final` holder classes (`EntityHandles`, `BlockEntityHandles`, `ParticleHandles`, `CameraFallbackHandles`) for full C2 inlining on the Render thread.
+  - Added grid-range pre-FFM guards (`64` blocks horizontal, `36` blocks vertical), `refreshCameraIfStale()` in `isBlockEntityOccluded`, O(1) generation-based cache invalidation on camera jumps, and adaptive TTL (`100ms` stationary / `40ms` moving).
+  - Lowered default particle cull radius on `<=4`-thread CPUs to `24` blocks (configurable via `-Doxidemc.particle.maxdist=<8..128>`).
+  - Added 64-bit section fingerprinting + 2.5s refresh TTL and idle scanner backoff (`240ms`/`140ms`) to stop redundant L3 seqlock writes on unchanged sections.
+- **Faster Native Rust Occlusion DDA (`oxidemc-native::occlusion`)**:
+  - Tightened ray step cap (`<= 192`) with early out-of-grid-range bailout (`±8` chunks XZ, `±4` sections Y) and tested top AABB corners first for faster visible-entity exits.
+- **Activated Rust SIMD `DataLayer.isEmpty()` & Cleaner Telemetry**:
+  - Hooked `RustDataLayerMixin.isEmpty()Z` into `OxideFastHandles.dataLayerIsEmpty`, verified across all 6 real Mojang MC `26.1`–`26.4.1` JARs.
+  - Upgraded `OxideMetrics` HUD (`v0.14.0`, `Low-Core` badge, hides misleading `Noise 0` on MC 26.3+ `GradientNoise`, tracks `Skipped` section scans) and `OxideThreadGovernor` (`Server thread` pinned to `NORM_PRIORITY`, throttles `ForkJoinPool`/`c2me`/`Worker-Bootstrap` on `<=4`-thread CPUs).
+- **Automatic Low-End Tuning, Driver Flags & Expanded FPS Mod Stack (`oxidemc-boost` + `oxidemc-ui`)**:
+  - Fresh configs on low-end/iGPU hardware auto-select `PotatoPc`; launching with `PotatoPc` auto-applies `1280×720` when unset and runs non-destructive `apply_launch_safe_tweaks` (disables MC 26.x pause blur `menuBackgroundBlurriness:0` and `prioritizeChunkUpdates:0` without overwriting custom render/sim distances).
+  - Added `-XX:CICompilerCount=2` on `<=4`-thread CPUs, Linux Mesa `MESA_NO_ERROR=1` + persistent shader cache (`MESA_SHADER_CACHE_DISABLE=false`, `MESA_SHADER_CACHE_MAX_SIZE=2G`), `cpu_render_ahead_limit: 2` on iGPUs, `cloud_quality: "OFF"` on low-end, `moreculling.toml`/`badoptimizations.txt` defaults, and added `dynamic-fps` + `krypton` to `OXIDE_ULTRA_FPS_MODS`.
+  - Updated stale UI strings in Optimize FPS banner and Settings (`24 Adaptive Mixins`).
+
 ## [0.13.0] — 2026-12-28
 
 ### Critical Crash & Mixin Fixes (Diagnosed from Real MC 26.3 Logs & Crash Reports)

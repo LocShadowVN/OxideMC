@@ -72,7 +72,44 @@ public final class OxideBiomeBridge {
         }
     };
 
+    public record BoundSource(Object source, MethodHandle resolver) {}
+
     private OxideBiomeBridge() {}
+
+    public static BoundSource bind(Object biomeManager) {
+        if (biomeManager == null) {
+            return null;
+        }
+        try {
+            SourceHandles handles = HANDLES.get(biomeManager.getClass());
+            if (handles == null) {
+                return null;
+            }
+            Object source = handles.fieldGetter.invokeExact(biomeManager);
+            if (source == null) {
+                return null;
+            }
+            MethodHandle resolver = handles.getNoiseBiome;
+            if (resolver == null) {
+                resolver = RUNTIME_RESOLVER.get(source.getClass());
+                if (resolver == null) {
+                    return null;
+                }
+            }
+            return new BoundSource(source, resolver);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Holder<Biome> getNoiseBiome(BoundSource bound, int qx, int qy, int qz) throws Throwable {
+        if (bound == null) {
+            return null;
+        }
+        Object result = bound.resolver().invokeExact(bound.source(), qx, qy, qz);
+        return (Holder<Biome>) result;
+    }
 
     private static Method findGetNoiseBiome(Class<?> cls) {
         try {
