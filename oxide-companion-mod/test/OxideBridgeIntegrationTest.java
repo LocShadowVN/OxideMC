@@ -242,7 +242,7 @@ public final class OxideBridgeIntegrationTest {
 
         if (args.length >= 2 && "--stress".equals(args[1])) {
             final int threads = 4;
-            final int itersPerThread = 125_000; // 500,000 live FFM crossings total
+            final int itersPerThread = 250_000; // 1,000,000 live FFM crossings total
             final byte[] stressLayer = new byte[2048];
             Arrays.fill(stressLayer, (byte) 0x77);
             final long[] stressWords = words.clone();

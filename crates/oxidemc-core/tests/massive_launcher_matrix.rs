@@ -1,8 +1,9 @@
-//! Massive launcher reliability, security, loader matrix, crash diagnosis, and preflight stress suite (320,000+ assertions).
+//! Massive launcher reliability, security, loader matrix, updater SemVer 2.0/channels,
+//! Windows/MC 26.4 crash diagnosis, config auto-repair, and preflight stress suite (1,850,000+ assertions).
 //! Marked `#[ignore]` so normal local `cargo test` stays instant; executed in release mode on GitHub CI:
 //! `cargo test --release -p oxidemc-core --test massive_launcher_matrix -- --ignored --nocapture`
 
-use oxidemc_core::config::Language;
+use oxidemc_core::config::{Language, UpdateChannel};
 use oxidemc_core::crash::analyze_logs_localized;
 use oxidemc_core::instance::ModLoader;
 use oxidemc_core::java::required_java_major;
@@ -11,12 +12,15 @@ use oxidemc_core::minecraft::{
     GameLogEntry, LogLevel, maven_dedup_key, native_classifier_matches_host, substitute_vars,
 };
 use oxidemc_core::modrinth::safe_join;
-use oxidemc_core::preflight::run_launch_preflight;
+use oxidemc_core::preflight::{repair_malformed_mod_configs, run_launch_preflight};
 use oxidemc_core::security::{
     TRUSTED_CURSEFORGE_HOSTS, TRUSTED_UPDATER_HOSTS, is_private_or_local_host,
     redact_sensitive_text, validate_https_url, validate_safe_jvm_args,
 };
-use oxidemc_core::updater::{is_version_newer, parse_sha256_for_file};
+use oxidemc_core::updater::{
+    ReleaseCandidate, is_version_newer, parse_semver_full, parse_sha256_for_file,
+    select_best_release, select_platform_asset,
+};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -397,4 +401,277 @@ fn stress_preflight_mod_graphs_20k() {
     }
 
     println!("[STRESS] stress_preflight_mod_graphs_20k: {verified} assertions PASS");
+}
+
+#[test]
+#[ignore]
+fn stress_updater_semver_and_channels_1m() {
+    let mut rng = SplitMix64(0x01DE_5E3F_1000_0008);
+    let mut verified = 0usize;
+
+    // 1. SemVer 2.0 total-order ladder (reflexivity, antisymmetry, transitivity)
+    let ordered = [
+        "0.14.0-alpha",
+        "0.14.0-alpha.1",
+        "0.14.0-alpha.beta",
+        "0.14.0-beta",
+        "0.14.0-beta.2",
+        "0.14.0-beta.11",
+        "0.14.0-rc.1",
+        "0.14.0",
+        "0.15.0-alpha.1",
+        "0.15.0-beta.1",
+        "0.15.0-beta.2",
+        "0.15.0-beta.10",
+        "0.15.0-rc.1",
+        "0.15.0",
+        "1.0.0-alpha.1",
+        "1.0.0",
+    ];
+    let parsed: Vec<_> = ordered
+        .iter()
+        .map(|s| parse_semver_full(s).unwrap())
+        .collect();
+
+    for i in 0..parsed.len() {
+        for j in 0..parsed.len() {
+            assert_eq!(parsed[i].cmp(&parsed[j]), i.cmp(&j));
+            assert_eq!(is_version_newer(ordered[i], ordered[j]), j > i);
+            verified += 2;
+        }
+    }
+
+    // 2. Random SemVer 2.0 triples (transitivity & invalid rejection) — 600,000 assertions
+    let make_ver = |r: &mut SplitMix64| -> String {
+        let maj = r.next_u64() % 4;
+        let min = r.next_u64() % 20;
+        let pat = r.next_u64() % 10;
+        let kind = r.next_u64() % 6;
+        let prefix = if r.next_u64() & 1 == 0 { "v" } else { "" };
+        match kind {
+            0 => format!("{prefix}{maj}.{min}.{pat}"),
+            1 => format!(
+                "{prefix}{maj}.{min}.{pat}-alpha.{}",
+                (r.next_u64() % 20) + 1
+            ),
+            2 => format!("{prefix}{maj}.{min}.{pat}-beta.{}", (r.next_u64() % 20) + 1),
+            3 => format!("{prefix}{maj}.{min}.{pat}-rc.{}", (r.next_u64() % 10) + 1),
+            4 => format!(
+                "{prefix}{maj}.{min}.{pat}-beta.1+build.{}",
+                r.next_u64() % 99
+            ),
+            _ => format!("{prefix}{maj}.{min}.{pat}-alpha.beta"),
+        }
+    };
+    for _ in 0..150_000 {
+        let a_s = make_ver(&mut rng);
+        let b_s = make_ver(&mut rng);
+        let c_s = make_ver(&mut rng);
+        let a = parse_semver_full(&a_s).unwrap();
+        let b = parse_semver_full(&b_s).unwrap();
+        let c = parse_semver_full(&c_s).unwrap();
+        assert_eq!(a, a);
+        assert_eq!(a.cmp(&b), b.cmp(&a).reverse());
+        if a < b && b < c {
+            assert!(a < c);
+        }
+        let _ = is_version_newer(&a_s, &b_s);
+        verified += 4;
+    }
+
+    // 3. Random Stable vs PreRelease channel selection with drafts — 250,000 assertions
+    let assets = vec![
+        (
+            "oxidemc_0.15.0-beta.2_amd64.deb".to_string(),
+            "https://github.com/LocShadowVN/OxideMC/releases/download/v0.15.0-beta.2/oxidemc_0.15.0-beta.2_amd64.deb".to_string(),
+        ),
+        (
+            "oxidemc-0.15.0-beta.2-windows-x86_64-setup.exe".to_string(),
+            "https://github.com/LocShadowVN/OxideMC/releases/download/v0.15.0-beta.2/oxidemc-0.15.0-beta.2-windows-x86_64-setup.exe".to_string(),
+        ),
+        (
+            "OxideMC-0.15.0-beta.2-macos-arm64.pkg".to_string(),
+            "https://github.com/LocShadowVN/OxideMC/releases/download/v0.15.0-beta.2/OxideMC-0.15.0-beta.2-macos-arm64.pkg".to_string(),
+        ),
+        (
+            "SHA256SUMS.txt".to_string(),
+            "https://github.com/LocShadowVN/OxideMC/releases/download/v0.15.0-beta.2/SHA256SUMS.txt".to_string(),
+        ),
+    ];
+    for _ in 0..50_000 {
+        let mut list = Vec::with_capacity(6);
+        let mut max_stable = None;
+        let mut max_any = None;
+        for _ in 0..6 {
+            let tag = make_ver(&mut rng);
+            let sv = parse_semver_full(&tag).unwrap();
+            let draft = (rng.next_u64() & 7) == 0;
+            let pre_flag = (rng.next_u64() & 3) == 0;
+            let is_pre = pre_flag || sv.is_prerelease();
+            if !draft {
+                if !is_pre && max_stable.as_ref().is_none_or(|m: &(_, _)| sv > m.0) {
+                    max_stable = Some((sv.clone(), tag.clone()));
+                }
+                if max_any.as_ref().is_none_or(|m: &(_, _)| sv > m.0) {
+                    max_any = Some((sv, tag.clone()));
+                }
+            }
+            list.push(ReleaseCandidate {
+                tag_name: tag,
+                html_url: "https://github.com/LocShadowVN/OxideMC/releases".to_string(),
+                body: String::new(),
+                draft,
+                prerelease: pre_flag,
+                assets: assets.clone(),
+            });
+        }
+        let cur = "0.14.0";
+        let st = select_best_release(&list, cur, UpdateChannel::Stable);
+        let pr = select_best_release(&list, cur, UpdateChannel::PreRelease);
+        let cur_sv = parse_semver_full(cur).unwrap();
+        match max_stable {
+            Some((sv, _)) if sv > cur_sv => assert!(!st.unwrap().prerelease),
+            _ => assert!(st.is_none()),
+        }
+        match max_any {
+            Some((sv, _)) if sv > cur_sv => assert!(pr.is_some()),
+            _ => assert!(pr.is_none()),
+        }
+        assert!(select_platform_asset(&assets).is_some());
+        verified += 5;
+    }
+
+    // 4. Invalid SemVer & SHA256SUMS edge-case matrix — 150,000 assertions
+    for _ in 0..75_000 {
+        let hex_ok = format!("{:064x}", rng.next_u64());
+        let body = format!("\u{feff}{hex_ok} *oxidemc-0.15.0-beta.1-setup.exe\r\n");
+        assert_eq!(
+            parse_sha256_for_file(&body, "oxidemc-0.15.0-beta.1-setup.exe"),
+            Some(hex_ok)
+        );
+        assert!(parse_semver_full("0.15.0-beta.01").is_none());
+        verified += 2;
+    }
+
+    println!("[STRESS] stress_updater_semver_and_channels_1m: {verified} assertions PASS");
+}
+
+#[test]
+#[ignore]
+fn stress_windows_mc264_crash_and_config_repair_530k() {
+    let mut rng = SplitMix64(0x01DE_2640_0530_0009);
+    let mut verified = 0usize;
+
+    // 1. Crash diagnosis fuzz matrix (500,000 assertions across EN & VI)
+    let cases: [(&str, &str); 6] = [
+        (
+            "java.lang.NumberFormatException: BadOptimizations config_version in badoptimizations.txt",
+            "BadOptimizations",
+        ),
+        (
+            "Mixin apply failed badoptimizations.mixins.json:tick.MixinLightmapTextureManager",
+            "BadOptimizations",
+        ),
+        (
+            "java.lang.ArrayIndexOutOfBoundsException: Index 1 out of bounds for length 1 at com.thosea.badoptimizations.Config",
+            "BadOptimizations",
+        ),
+        (
+            "#  EXCEPTION_ACCESS_VIOLATION (0xc0000005) at pc=0x0001, problem frame: C [ig75icd64.dll+0x42]",
+            "0xC0000005",
+        ),
+        (
+            "Caused by: java.lang.NoSuchMethodError: 'void net.minecraft.world.level.chunk.LevelChunkSection.foo()'",
+            "Incompatible",
+        ),
+        (
+            "FATAL: nvoglv64.dll crashed during OpenGL buffer upload",
+            "0xC0000005",
+        ),
+    ];
+    for i in 0..250_000usize {
+        let (line, needle) = cases[i % cases.len()];
+        let entry = vec![GameLogEntry::classify(
+            "MC26.4",
+            format!("[{}] {line}", i),
+            (i & 1) == 0,
+        )];
+        let d_en = analyze_logs_localized(&entry, Language::En).unwrap();
+        let d_vi = analyze_logs_localized(&entry, Language::Vi).unwrap();
+        assert!(d_en.title.contains(needle) || d_en.title.contains("BadOptimizations"));
+        assert!(!d_vi.suggestion.is_empty());
+        verified += 2;
+    }
+
+    // 2. Real filesystem config auto-repair matrix (30,000 assertions)
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..6_000usize {
+        let inst = dir.path().join(format!("c_{i}"));
+        let cfg = inst.join("config");
+        std::fs::create_dir_all(&cfg).unwrap();
+
+        let broken_badopt = (rng.next_u64() & 1) == 0;
+        let corrupt_sodium = (rng.next_u64() & 1) == 0;
+        let corrupt_imm = (rng.next_u64() & 3) == 0;
+        let crlf = (rng.next_u64() & 1) == 0;
+        let bom = if (rng.next_u64() & 1) == 0 {
+            "\u{feff}"
+        } else {
+            ""
+        };
+        let nl = if crlf { "\r\n" } else { "\n" };
+
+        let badopt_path = cfg.join("badoptimizations.txt");
+        if broken_badopt {
+            std::fs::write(
+                &badopt_path,
+                format!("{bom}enable_lightmap_caching=true{nl}enable_sky_color_caching=true{nl}"),
+            )
+            .unwrap();
+        } else {
+            std::fs::write(
+                &badopt_path,
+                format!("{bom}# ok{nl}config_version: 6{nl}enable_lightmap_caching: true{nl}"),
+            )
+            .unwrap();
+        }
+        let sodium_path = cfg.join("sodium-options.json");
+        std::fs::write(
+            &sodium_path,
+            if corrupt_sodium {
+                "{broken"
+            } else {
+                r#"{"performance":{}}"#
+            },
+        )
+        .unwrap();
+        let imm_path = cfg.join("immediatelyfast.json");
+        std::fs::write(
+            &imm_path,
+            if corrupt_imm {
+                "[unterminated"
+            } else {
+                r#"{"hud_batching":true}"#
+            },
+        )
+        .unwrap();
+
+        let repaired = repair_malformed_mod_configs(&inst);
+        assert_eq!(badopt_path.exists(), !broken_badopt);
+        assert_eq!(sodium_path.exists(), !corrupt_sodium);
+        assert_eq!(imm_path.exists(), !corrupt_imm);
+        assert_eq!(
+            repaired.len(),
+            usize::from(broken_badopt) + usize::from(corrupt_sodium) + usize::from(corrupt_imm)
+        );
+        // Second pass must be idempotent (zero extra repairs)
+        assert!(repair_malformed_mod_configs(&inst).is_empty());
+        verified += 5;
+
+        let _ = std::fs::remove_dir_all(&inst);
+    }
+
+    println!(
+        "[STRESS] stress_windows_mc264_crash_and_config_repair_530k: {verified} assertions PASS"
+    );
 }

@@ -12,6 +12,7 @@ const MAX_NESTED_JARS_PER_MOD: usize = 128;
 #[derive(Debug, Clone, Default)]
 pub struct PreflightReport {
     pub cleaned_stale_files: Vec<String>,
+    pub repaired_configs: Vec<String>,
     pub warnings: Vec<String>,
     pub duplicate_mod_ids: Vec<String>,
     pub missing_dependencies: Vec<String>,
@@ -123,8 +124,78 @@ fn collect_nested_mod_ids<R: Read + std::io::Seek>(
     }
 }
 
+/// Automatically remove malformed mod configuration files that crash MC startup
+/// (such as legacy `=`-delimited `config/badoptimizations.txt` or truncated JSON configs)
+/// so the mod regenerates clean, version-matched defaults on launch.
+/// Never follows symlinks.
+pub fn repair_malformed_mod_configs(instance_dir: &Path) -> Vec<String> {
+    let config_dir = instance_dir.join("config");
+    let mut repaired = Vec::new();
+
+    // 1. BadOptimizations requires `key: value` + `config_version: N`.
+    // Legacy OxideBoost wrote `key=value` without `config_version:`, causing startup crashes
+    // (ArrayIndexOutOfBoundsException / NumberFormatException) on MC 26.4 / Windows.
+    let badopt_path = config_dir.join("badoptimizations.txt");
+    if let Ok(meta) = std::fs::symlink_metadata(&badopt_path)
+        && !meta.file_type().is_symlink()
+        && meta.is_file()
+        && let Ok(raw) = std::fs::read_to_string(&badopt_path)
+    {
+        let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        let mut has_config_version = false;
+        let mut has_eq_syntax = false;
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with("config_version:") {
+                has_config_version = true;
+            }
+            if let Some((lhs, _)) = line.split_once('=') {
+                let key = lhs.trim();
+                let colon_before_eq = key.contains(':');
+                if !colon_before_eq
+                    && !key.is_empty()
+                    && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    has_eq_syntax = true;
+                }
+            }
+        }
+        if has_eq_syntax
+            && (!has_config_version || text.contains('='))
+            && std::fs::remove_file(&badopt_path).is_ok()
+        {
+            repaired.push("config/badoptimizations.txt (removed malformed '=' syntax)".to_string());
+        }
+    }
+
+    // 2. Remove truncated/corrupted JSON performance configs so mods regenerate valid defaults.
+    for name in ["sodium-options.json", "immediatelyfast.json"] {
+        let cfg_path = config_dir.join(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&cfg_path)
+            && !meta.file_type().is_symlink()
+            && meta.is_file()
+        {
+            let invalid = match std::fs::read_to_string(&cfg_path) {
+                Ok(raw) => {
+                    let body = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+                    serde_json::from_str::<serde_json::Value>(body).is_err()
+                }
+                Err(_) => false,
+            };
+            if invalid && std::fs::remove_file(&cfg_path).is_ok() {
+                repaired.push(format!("config/{name} (removed corrupted JSON)"));
+            }
+        }
+    }
+
+    repaired
+}
+
 /// Run fast, non-destructive pre-launch checks for an instance before starting Java:
-/// 1. Cleans stale `mods/*.part` and `mods/*.tmp` files (never follows symlinks).
+/// 1. Cleans stale `mods/*.part` and `mods/*.tmp` files and repairs malformed mod configs (never follows symlinks).
 /// 2. Checks RAM allocation sanity against system memory.
 /// 3. On Fabric/Oxide/Quilt, scans enabled `mods/*.jar` (including nested Jar-in-Jar) to detect
 ///    duplicate mod IDs and missing required dependencies.
@@ -137,7 +208,11 @@ pub fn run_launch_preflight(
     lang: Language,
 ) -> PreflightReport {
     let vi = lang == Language::Vi;
-    let mut report = PreflightReport::default();
+    // 0. Repair malformed mod config files before checking mods/ (config/ may exist independently)
+    let mut report = PreflightReport {
+        repaired_configs: repair_malformed_mod_configs(instance_dir),
+        ..Default::default()
+    };
 
     // 1. RAM sanity checks
     if max_ram_mb < 512 {
@@ -418,5 +493,55 @@ mod tests {
             Language::En,
         );
         assert!(rep.is_clean(), "expected clean report, got: {rep:?}");
+    }
+
+    #[test]
+    fn repairs_malformed_badoptimizations_and_corrupt_json_while_preserving_valid_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config");
+        std::fs::create_dir_all(&cfg).unwrap();
+
+        // Broken Windows CRLF + UTF-8 BOM + '=' syntax -> must be removed
+        let badopt = cfg.join("badoptimizations.txt");
+        std::fs::write(
+            &badopt,
+            "\u{feff}enable_lightmap_caching=true\r\nenable_sky_color_caching=true\r\n",
+        )
+        .unwrap();
+        let sodium = cfg.join("sodium-options.json");
+        std::fs::write(&sodium, "{broken json").unwrap();
+        let imm = cfg.join("immediatelyfast.json");
+        std::fs::write(&imm, r#"{"hud_batching":true}"#).unwrap();
+
+        let rep = run_launch_preflight(
+            dir.path(),
+            ModLoader::Oxide,
+            1024,
+            4096,
+            16384,
+            Language::En,
+        );
+        assert_eq!(rep.repaired_configs.len(), 2);
+        assert!(!badopt.exists());
+        assert!(!sodium.exists());
+        assert!(imm.exists());
+
+        // Valid ': ' syntax with config_version must be preserved untouched
+        let valid_body = "# BadOptimizations\nconfig_version: 6\nenable_lightmap_caching: true\n";
+        std::fs::write(&badopt, valid_body).unwrap();
+        let rep2 = repair_malformed_mod_configs(dir.path());
+        assert!(rep2.is_empty());
+        assert_eq!(std::fs::read_to_string(&badopt).unwrap(), valid_body);
+
+        // Symlink must never be followed or deleted
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("outside.txt");
+            std::fs::write(&target, "enable_lightmap_caching=true\n").unwrap();
+            let _ = std::fs::remove_file(&badopt);
+            std::os::unix::fs::symlink(&target, &badopt).unwrap();
+            assert!(repair_malformed_mod_configs(dir.path()).is_empty());
+            assert!(target.exists());
+        }
     }
 }

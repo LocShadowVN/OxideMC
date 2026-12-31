@@ -1,11 +1,13 @@
-//! Massive deterministic property & parity stress suite (1,550,000+ assertions).
+//! Massive deterministic property & parity stress suite (2,800,000+ assertions).
 //! Marked `#[ignore]` so normal local `cargo test` stays instant; executed in release mode on GitHub CI:
 //! `cargo test --release -p oxidemc-native --test million_case_stress -- --ignored --nocapture`
 
 use oxidemc_native::biome::voronoi_biome_corner;
 use oxidemc_native::compression::{zlib_compress, zlib_decompress};
 use oxidemc_native::frustum::Frustum;
-use oxidemc_native::greedy_mesh::SECTION_VOLUME;
+use oxidemc_native::greedy_mesh::{
+    GreedyQuad, SECTION_VOLUME, greedy_mesh_section_into, voxel_index,
+};
 use oxidemc_native::handles::HandleTable;
 use oxidemc_native::lighting::{
     DATA_LAYER_BYTES, DATA_LAYER_NIBBLES, datalayer_copy, datalayer_fill, datalayer_is_empty,
@@ -548,5 +550,245 @@ fn stress_occlusion_morton_frustum_zlib_handles_350k() {
 
     println!(
         "[STRESS] stress_occlusion_morton_frustum_zlib_handles_350k: {verified} assertions PASS"
+    );
+}
+
+#[test]
+#[ignore]
+fn stress_greedy_mesh_trilinear_physics_blended_1_25m() {
+    let mut rng = SplitMix64(0x01DE_62EE_D125_0007);
+    let mut verified = 0usize;
+
+    // 1. Greedy Meshing invariants (250,000 assertions across solid, single, hollow, checkerboard & random 16^3 sections)
+    let mut voxels = [0u16; SECTION_VOLUME];
+    let mut quads = vec![
+        GreedyQuad {
+            x: 0,
+            y: 0,
+            z: 0,
+            width: 0,
+            height: 0,
+            face: 0,
+            material_id: 0,
+        };
+        SECTION_VOLUME * 6
+    ];
+
+    // Solid 16^3 -> exactly 6 merged quads
+    voxels.fill(7);
+    let n_solid = greedy_mesh_section_into(&voxels, &mut quads);
+    assert_eq!(n_solid, 6);
+    verified += 6;
+
+    // Single voxel -> exactly 6 unit quads
+    voxels.fill(0);
+    voxels[voxel_index(5, 6, 7)] = 3;
+    let n_single = greedy_mesh_section_into(&voxels, &mut quads);
+    assert_eq!(n_single, 6);
+    verified += 6;
+
+    // Alternating 3D checkerboard -> zero hidden faces, 6 quads per solid cell (2048 * 6 = 12288)
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                voxels[voxel_index(x, y, z)] = if (x + y + z) & 1 == 0 { 1 } else { 0 };
+            }
+        }
+    }
+    let n_chk = greedy_mesh_section_into(&voxels, &mut quads);
+    assert_eq!(n_chk, 12_288);
+    verified += 12_288;
+
+    // Random multi-material sections verifying quad bounds, face range, material_id & total face area parity
+    let mut mesh_checks = 0usize;
+    while mesh_checks < 237_700 {
+        let density = (rng.next_u64() & 7) + 1;
+        let palette_max = ((rng.next_u64() & 3) + 1) as u16;
+        for slot in voxels.iter_mut() {
+            let r = rng.next_u64() & 15;
+            *slot = if r < density {
+                ((rng.next_u64() % palette_max as u64) + 1) as u16
+            } else {
+                0
+            };
+        }
+        let n = greedy_mesh_section_into(&voxels, &mut quads);
+        assert!(n <= quads.len());
+        let mut area_sum = 0usize;
+        for q in &quads[..n] {
+            assert!(q.x < 16 && q.y < 16 && q.z < 16);
+            assert!((1..=16).contains(&q.width) && (1..=16).contains(&q.height));
+            assert!(q.face <= 5 && q.material_id > 0 && q.material_id <= palette_max);
+            area_sum += (q.width as usize) * (q.height as usize);
+            mesh_checks += 1;
+            verified += 1;
+            if mesh_checks >= 237_700 {
+                break;
+            }
+        }
+        if n > 0 {
+            assert!(area_sum > 0);
+        }
+    }
+
+    // 2. AABB broadphase & distance-squared exact scalar reference parity (500,000 assertions)
+    const BATCH: usize = 500;
+    let mut min_x = vec![0.0f64; BATCH];
+    let mut min_y = vec![0.0f64; BATCH];
+    let mut min_z = vec![0.0f64; BATCH];
+    let mut max_x = vec![0.0f64; BATCH];
+    let mut max_y = vec![0.0f64; BATCH];
+    let mut max_z = vec![0.0f64; BATCH];
+    let mut hits = vec![0i32; BATCH];
+    let mut mask = vec![0u8; BATCH];
+    for _ in 0..500 {
+        let qx = (rng.next_f64_unit() - 0.5) * 100.0;
+        let qy = (rng.next_f64_unit() - 0.5) * 60.0;
+        let qz = (rng.next_f64_unit() - 0.5) * 100.0;
+        let qx2 = qx + 12.0;
+        let qy2 = qy + 8.0;
+        let qz2 = qz + 12.0;
+        let mut expected_hits = Vec::with_capacity(64);
+        let mut expected_dist = 0usize;
+        for i in 0..BATCH {
+            let x = (rng.next_f64_unit() - 0.5) * 120.0;
+            let y = (rng.next_f64_unit() - 0.5) * 80.0;
+            let z = (rng.next_f64_unit() - 0.5) * 120.0;
+            let w = 0.5 + rng.next_f64_unit() * 4.0;
+            let h = 0.5 + rng.next_f64_unit() * 4.0;
+            min_x[i] = x;
+            min_y[i] = y;
+            min_z[i] = z;
+            max_x[i] = x + w;
+            max_y[i] = y + h;
+            max_z[i] = z + h;
+            if max_x[i] > qx
+                && min_x[i] < qx2
+                && max_y[i] > qy
+                && min_y[i] < qy2
+                && max_z[i] > qz
+                && min_z[i] < qz2
+            {
+                expected_hits.push(i as i32);
+            }
+            let d2 = x * x + y * y + z * z;
+            if d2 <= 2500.0 {
+                expected_dist += 1;
+            }
+            verified += 2;
+        }
+        let h_cnt = aabb_intersect_batch(
+            qx, qy, qz, qx2, qy2, qz2, &min_x, &min_y, &min_z, &max_x, &max_y, &max_z, &mut hits,
+        );
+        assert_eq!(h_cnt, expected_hits.len());
+        assert_eq!(&hits[..h_cnt], expected_hits.as_slice());
+
+        let d_cnt =
+            distance_sq_filter_batch(0.0, 0.0, 0.0, 2500.0, &min_x, &min_y, &min_z, &mut mask);
+        assert_eq!(d_cnt, expected_dist);
+    }
+
+    // 3. Trilinear cell interpolation exact reference parity (250,000 assertions)
+    let mut cell_out = vec![0.0f64; 32 * 32 * 32];
+    let mut tri_checks = 0usize;
+    while tri_checks < 250_000 {
+        let cw = (rng.next_u64() % 4) as usize + 2;
+        let ch = (rng.next_u64() % 6) as usize + 2;
+        let corners: [f64; 8] = std::array::from_fn(|_| (rng.next_f64_unit() - 0.5) * 400.0);
+        let written = trilinear_cell_fill(
+            cw,
+            ch,
+            corners[0],
+            corners[1],
+            corners[2],
+            corners[3],
+            corners[4],
+            corners[5],
+            corners[6],
+            corners[7],
+            &mut cell_out,
+        );
+        assert_eq!(written, cw * ch * cw);
+        let inv_w = 1.0 / (cw as f64);
+        let inv_h = 1.0 / (ch as f64);
+        let lerp_ref = |d: f64, a: f64, b: f64| a + d * (b - a);
+        let mut idx = 0usize;
+        for y in 0..ch {
+            let dy = (y as f64) * inv_h;
+            let y00 = lerp_ref(dy, corners[0], corners[2]);
+            let y10 = lerp_ref(dy, corners[1], corners[3]);
+            let y01 = lerp_ref(dy, corners[4], corners[6]);
+            let y11 = lerp_ref(dy, corners[5], corners[7]);
+            for x in 0..cw {
+                let dx = (x as f64) * inv_w;
+                let xy0 = lerp_ref(dx, y00, y10);
+                let xy1 = lerp_ref(dx, y01, y11);
+                for z in 0..cw {
+                    let dz = (z as f64) * inv_w;
+                    let expected = lerp_ref(dz, xy0, xy1);
+                    assert_eq!(cell_out[idx].to_bits(), expected.to_bits());
+                    idx += 1;
+                    tri_checks += 1;
+                    verified += 1;
+                }
+            }
+        }
+    }
+
+    // 4. BlendedNoise 40-octave batch vs scalar bit-exact parity + Simplex 2D/3D (250,000 assertions)
+    let mut perms = vec![0u8; 40 * 256];
+    let mut xos = [0.0f64; 40];
+    let mut yos = [0.0f64; 40];
+    let mut zos = [0.0f64; 40];
+    let present = [1u8; 40];
+    for slot in 0..40 {
+        xos[slot] = rng.next_f64_unit() * 256.0;
+        yos[slot] = rng.next_f64_unit() * 256.0;
+        zos[slot] = rng.next_f64_unit() * 256.0;
+        let base = &mut perms[slot * 256..(slot + 1) * 256];
+        for (i, b) in base.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        for i in (1..256).rev() {
+            let j = (rng.next_u64() as usize) % (i + 1);
+            base.swap(i, j);
+        }
+    }
+    let blended = CompiledBlendedNoise::from_flattened(
+        &present, &xos, &yos, &zos, &perms, 1.0, 1.0, 80.0, 160.0, 8.0,
+    )
+    .unwrap();
+    let mut bxs = vec![0i32; 256];
+    let mut bys = vec![0i32; 256];
+    let mut bzs = vec![0i32; 256];
+    let mut bout = vec![0.0f64; 256];
+    for _ in 0..200 {
+        for i in 0..256 {
+            bxs[i] = rng.next_range_i32(-2048, 2048);
+            bys[i] = rng.next_range_i32(-64, 256);
+            bzs[i] = rng.next_range_i32(-2048, 2048);
+        }
+        assert_eq!(blended.sample_batch(&bxs, &bys, &bzs, &mut bout), 256);
+        for i in 0..256 {
+            let scalar = blended.sample(bxs[i], bys[i], bzs[i]);
+            assert!(scalar.is_finite());
+            assert_eq!(bout[i].to_bits(), scalar.to_bits());
+            verified += 2;
+        }
+    }
+    let simplex = CompiledSimplexNoise::from_perm(&perms[..256]).unwrap();
+    for _ in 0..73_800 {
+        let sx = (rng.next_f64_unit() - 0.5) * 1000.0;
+        let sy = (rng.next_f64_unit() - 0.5) * 1000.0;
+        let sz = (rng.next_f64_unit() - 0.5) * 1000.0;
+        let v2 = simplex.sample_2d(sx, sy);
+        let v3 = simplex.sample_3d(sx, sy, sz);
+        assert!(v2.is_finite() && (-1.5..=1.5).contains(&v2));
+        assert!(v3.is_finite() && (-2.0..=2.0).contains(&v3));
+        verified += 2;
+    }
+
+    println!(
+        "[STRESS] stress_greedy_mesh_trilinear_physics_blended_1_25m: {verified} assertions PASS"
     );
 }

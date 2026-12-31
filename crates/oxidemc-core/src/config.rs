@@ -34,6 +34,27 @@ impl std::fmt::Display for Language {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    Stable,
+    #[default]
+    PreRelease,
+}
+
+impl UpdateChannel {
+    pub const ALL: &'static [UpdateChannel] = &[UpdateChannel::Stable, UpdateChannel::PreRelease];
+
+    pub fn label(&self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (UpdateChannel::Stable, Language::En) => "Stable (Release)",
+            (UpdateChannel::Stable, Language::Vi) => "Ổn định (Release)",
+            (UpdateChannel::PreRelease, Language::En) => "Pre-release (Beta / RC)",
+            (UpdateChannel::PreRelease, Language::Vi) => "Thử nghiệm (Pre-release)",
+        }
+    }
+}
+
 pub const CURRENT_CONFIG_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +72,8 @@ pub struct LauncherConfig {
     pub custom_java_path: Option<PathBuf>,
     pub auto_download_java: bool,
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub update_channel: UpdateChannel,
     pub auto_open_console_on_launch: bool,
     pub enable_aot_cache: bool,
     pub auto_sync_companion_mod: bool,
@@ -80,6 +103,7 @@ impl Default for LauncherConfig {
             custom_java_path: None,
             auto_download_java: true,
             auto_check_updates: true,
+            update_channel: UpdateChannel::PreRelease,
             auto_open_console_on_launch: false,
             enable_aot_cache: false,
             auto_sync_companion_mod: true,

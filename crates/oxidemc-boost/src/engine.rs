@@ -218,16 +218,17 @@ fn upsert_options_txt(instance_dir: &Path, pairs: &[(&str, &str)]) -> CoreResult
 }
 
 /// Non-destructive launch-time tweaks for low-end / Potato PC systems.
+/// Also repairs legacy malformed mod configs (e.g. `=`-syntax `badoptimizations.txt`) on all hardware.
 /// Never overwrites an existing Sodium config or custom render/simulation distances.
 pub fn apply_launch_safe_tweaks(
     instance_dir: &Path,
     hw: &HardwareProfile,
     preset: BoostPreset,
 ) -> CoreResult<Vec<String>> {
+    let mut written = oxidemc_core::preflight::repair_malformed_mod_configs(instance_dir);
     if preset != BoostPreset::PotatoPc && !hw.is_low_end_hardware() {
-        return Ok(Vec::new());
+        return Ok(written);
     }
-    let mut written = Vec::new();
     let config_dir = instance_dir.join("config");
     let sodium_cfg = config_dir.join("sodium-options.json");
     if !sodium_cfg.exists() {
@@ -288,7 +289,10 @@ pub fn apply_zero_impact_configs(
         written.push("config/immediatelyfast.json".to_string());
     }
 
-    // 3. MoreCulling & BadOptimizations zero-impact defaults
+    // 3. MoreCulling zero-impact defaults (BadOptimizations generates its own version-matched
+    // `key: value` config; never overwrite it with synthetic syntax!)
+    let repaired = oxidemc_core::preflight::repair_malformed_mod_configs(instance_dir);
+    written.extend(repaired);
     let mc_cfg = config_dir.join("moreculling.toml");
     if !mc_cfg.exists() || low_end {
         let leaves_mode = if low_end { "FAST" } else { "DEFAULT" };
@@ -297,23 +301,6 @@ pub fn apply_zero_impact_configs(
         );
         std::fs::write(&mc_cfg, toml_body)?;
         written.push("config/moreculling.toml".to_string());
-    }
-    let badopt_cfg = config_dir.join("badoptimizations.txt");
-    if !badopt_cfg.exists() {
-        let body = "\
-enable_lightmap_caching=true
-enable_sky_color_caching=true
-enable_entity_flag_caching=true
-enable_debug_renderer_disable_if_not_needed=true
-enable_particle_manager_optimization=true
-enable_toast_optimizations=true
-enable_sky_angle_caching_in_worldrenderer=true
-enable_block_entity_renderer_caching=true
-enable_remove_redundant_fov_calculations=true
-enable_remove_tutorial_if_not_demo=true
-";
-        std::fs::write(&badopt_cfg, body)?;
-        written.push("config/badoptimizations.txt".to_string());
     }
 
     // 4. Hardware-calibrated options.txt updates (updates existing keys in-place so Optimize FPS works on existing instances!)
@@ -395,9 +382,9 @@ mod tests {
             has_gamemode: true,
         };
         let files = apply_zero_impact_configs(tmp.path(), &hw, BoostPreset::UltraFps).unwrap();
-        assert_eq!(files.len(), 5);
+        assert_eq!(files.len(), 4);
         assert!(tmp.path().join("config/moreculling.toml").is_file());
-        assert!(tmp.path().join("config/badoptimizations.txt").is_file());
+        assert!(!tmp.path().join("config/badoptimizations.txt").exists());
 
         let sodium_raw =
             std::fs::read_to_string(tmp.path().join("config/sodium-options.json")).unwrap();
@@ -405,9 +392,34 @@ mod tests {
         assert_eq!(sodium["performance"]["chunk_builder_threads"], 8);
         assert_eq!(sodium["performance"]["use_block_face_culling"], true);
 
+        let if_raw =
+            std::fs::read_to_string(tmp.path().join("config/immediatelyfast.json")).unwrap();
+        let _: serde_json::Value = serde_json::from_str(&if_raw).unwrap();
+
         let opts = std::fs::read_to_string(tmp.path().join("options.txt")).unwrap();
         assert!(opts.contains("enableVsync:false"));
         assert!(opts.contains("maxFps:260"));
+    }
+
+    #[test]
+    fn launch_safe_tweaks_repairs_broken_badoptimizations_on_all_hardware() {
+        let tmp = tempdir().unwrap();
+        let cfg = tmp.path().join("config");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let badopt = cfg.join("badoptimizations.txt");
+        std::fs::write(&badopt, "enable_lightmap_caching=true\r\n").unwrap();
+
+        let hw_high = HardwareProfile {
+            cpu_threads: 16,
+            total_ram_mb: 32_768,
+            gpu_vendor: GpuVendor::Nvidia,
+            has_gamemode: false,
+        };
+        let touched =
+            apply_launch_safe_tweaks(tmp.path(), &hw_high, BoostPreset::UltraFps).unwrap();
+        assert_eq!(touched.len(), 1);
+        assert!(touched[0].contains("badoptimizations.txt"));
+        assert!(!badopt.exists());
     }
 
     #[test]

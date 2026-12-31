@@ -167,7 +167,7 @@ public final class OxideMetrics {
             : "Passive";
         String dfu = dfuSkipped ? " • LazyDFU" : "";
         String lowCore = Runtime.getRuntime().availableProcessors() <= 4 ? " • Low-Core" : "";
-        return "\u00a7aOxideEngine v0.14.0 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + lowCore + ")";
+        return "\u00a7aOxideEngine v0.15.0-beta.1 \u00a77(" + status + " • " + OxideMixinPlugin.enabledCount() + " Mixins" + dfu + lowCore + ")";
     }
 
     public static String hudDetails() {

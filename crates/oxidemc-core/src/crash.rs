@@ -283,6 +283,67 @@ fn analyze_line_slice(lines: &[&str], lang: Language) -> Option<CrashDiagnosis> 
             });
         }
 
+        let is_badopt_crash = lower.contains("badoptimizations.mixins.json")
+            || (lower.contains("badoptimizations")
+                && (lower.contains("numberformatexception")
+                    || lower.contains("arrayindexoutofboundsexception")
+                    || lower.contains("badoptimizations.txt")
+                    || lower.contains("config")
+                    || lower.contains("mixin")
+                    || lower.contains("thosea")));
+        if is_badopt_crash {
+            return Some(CrashDiagnosis {
+                title: if vi {
+                    "Lỗi cấu hình hoặc tương thích BadOptimizations"
+                } else {
+                    "BadOptimizations Config or Version Crash"
+                }
+                .to_string(),
+                cause: if vi {
+                    "Tệp config/badoptimizations.txt bị sai định dạng ('=' thay vì ': ') hoặc bản BadOptimizations cũ không tương thích MC 26.4."
+                } else {
+                    "config/badoptimizations.txt is malformed (uses '=' instead of ': '), or an older BadOptimizations build is incompatible with MC 26.4."
+                }
+                .to_string(),
+                suggestion: if vi {
+                    "Khởi chạy lại để OxideMC tự xoá config hỏng, hoặc cập nhật BadOptimizations >= 3.0.3 (hay tạm tắt mod trong Instances)."
+                } else {
+                    "Relaunch so OxideMC auto-repairs the malformed config, or update BadOptimizations >= 3.0.3 (or disable it in Instances)."
+                }
+                .to_string(),
+                matched_line: msg.to_string(),
+            });
+        }
+
+        if lower.contains("exception_access_violation")
+            || lower.contains("0xc0000005")
+            || lower.contains("ig75icd")
+            || lower.contains("nvoglv64")
+            || lower.contains("atio6axx")
+        {
+            return Some(CrashDiagnosis {
+                title: if vi {
+                    "Lỗi truy cập bộ nhớ Native / Driver GPU Windows"
+                } else {
+                    "Windows Native / GPU Driver Access Violation (0xC0000005)"
+                }
+                .to_string(),
+                cause: if vi {
+                    "Driver đồ họa Intel/NVIDIA/AMD trên Windows hoặc thư viện native gặp lỗi bộ nhớ nghiêm trọng."
+                } else {
+                    "A Windows Intel/NVIDIA/AMD graphics driver or native library triggered a fatal access violation."
+                }
+                .to_string(),
+                suggestion: if vi {
+                    "Cập nhật driver GPU, giảm độ phân giải cửa sổ hoặc bật preset 'Potato PC' / 'Chạy An Toàn (Safe Mode)'."
+                } else {
+                    "Update GPU drivers, lower window resolution, or try the 'Potato PC' preset / 'Safe Mode Launch'."
+                }
+                .to_string(),
+                matched_line: msg.to_string(),
+            });
+        }
+
         if msg.contains("GLFW error")
             || msg.contains("The driver does not appear to support OpenGL")
             || msg.contains("GLXBadFBConfig")
@@ -633,5 +694,52 @@ mod tests {
             true,
         )];
         assert!(analyze_logs(&lock).unwrap().title.contains("Locked"));
+    }
+
+    #[test]
+    fn diagnoses_badoptimizations_and_windows_access_violation() {
+        let badopt_cfg = vec![GameLogEntry::classify(
+            "MC",
+            "java.lang.ArrayIndexOutOfBoundsException in BadOptimizations config parser (badoptimizations.txt)".into(),
+            true,
+        )];
+        assert!(
+            analyze_logs(&badopt_cfg)
+                .unwrap()
+                .title
+                .contains("BadOptimizations")
+        );
+        assert!(
+            analyze_logs_localized(&badopt_cfg, Language::Vi)
+                .unwrap()
+                .suggestion
+                .contains("BadOptimizations")
+        );
+
+        let badopt_mixin = vec![GameLogEntry::classify(
+            "MC",
+            "Mixin apply failed badoptimizations.mixins.json:tick.MixinLightmapTextureManager"
+                .into(),
+            true,
+        )];
+        assert!(
+            analyze_logs(&badopt_mixin)
+                .unwrap()
+                .title
+                .contains("BadOptimizations")
+        );
+
+        let win_av = vec![GameLogEntry::classify(
+            "MC",
+            "#  EXCEPTION_ACCESS_VIOLATION (0xc0000005) at pc=0x00007ff, pid=1234, problem frame: C [ig75icd64.dll+0x123]".into(),
+            false,
+        )];
+        assert!(analyze_logs(&win_av).unwrap().title.contains("0xC0000005"));
+        assert!(
+            analyze_logs_localized(&win_av, Language::Vi)
+                .unwrap()
+                .title
+                .contains("Windows")
+        );
     }
 }

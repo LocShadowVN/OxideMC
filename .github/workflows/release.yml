@@ -22,8 +22,85 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify:
+    name: Pre-Release Quality & Compatibility Gate
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-linux-check
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Verify release tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          CARGO_VER=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+          echo "Tag version: ${TAG_VER} | Cargo.toml version: ${CARGO_VER}"
+          if [ "$TAG_VER" != "$CARGO_VER" ]; then
+            echo "ERROR: Tag version ($TAG_VER) does not match Cargo.toml ($CARGO_VER)!"
+            exit 1
+          fi
+      - name: Install Linux GUI system headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libasound2-dev libfontconfig1-dev
+      - name: Check formatting, Clippy & workspace tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --locked
+      - name: Cache Mojang MC 26.1–26.4.1 client JARs & ASM 9.8
+        uses: actions/cache@v4
+        with:
+          path: /tmp/mc-compat
+          key: mc-compat-jars-26.1-26.4.1-asm9.8-v1
+      - name: Build oxidemc-native & verify live Java-Rust FFM + MC 26.1–26.4.1 bytecode
+        run: |
+          set -eu
+          cargo build --release -p oxidemc-native --locked
+          sh oxide-companion-mod/build.sh --test "$PWD/target/release/liboxidemc_native.so"
+          mkdir -p /tmp/mc-compat/jars /tmp/mc-compat/asm
+          python3 - <<'PY'
+          import json, os, urllib.request
+          targets = ["26.1", "26.1.2", "26.2", "26.3", "26.4", "26.4.1"]
+          missing = [v for v in targets if not os.path.isfile(f"/tmp/mc-compat/jars/mc-{v}.jar")]
+          if missing:
+              manifest = json.loads(urllib.request.urlopen("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", timeout=30).read())
+              by_id = {v["id"]: v["url"] for v in manifest["versions"]}
+              for ver in missing:
+                  if ver not in by_id:
+                      continue
+                  meta = json.loads(urllib.request.urlopen(by_id[ver], timeout=30).read())
+                  urllib.request.urlretrieve(meta["downloads"]["client"]["url"], f"/tmp/mc-compat/jars/mc-{ver}.jar")
+          found = [f"/tmp/mc-compat/jars/mc-{v}.jar" for v in targets if os.path.isfile(f"/tmp/mc-compat/jars/mc-{v}.jar")]
+          if not found:
+              raise SystemExit("No Mojang target versions available!")
+          open("/tmp/mc-compat/jar_list.txt", "w").write("\n".join(found))
+          PY
+          if [ ! -f /tmp/mc-compat/asm/asm.jar ]; then
+            curl -fsSL "https://repo1.maven.org/maven2/org/ow2/asm/asm/9.8/asm-9.8.jar" -o /tmp/mc-compat/asm/asm.jar
+          fi
+          if [ ! -f /tmp/mc-compat/asm/asm-tree.jar ]; then
+            curl -fsSL "https://repo1.maven.org/maven2/org/ow2/asm/asm-tree/9.8/asm-tree-9.8.jar" -o /tmp/mc-compat/asm/asm-tree.jar
+          fi
+          javac --release 22 -cp "/tmp/mc-compat/asm/asm.jar:/tmp/mc-compat/asm/asm-tree.jar" \
+            -d /tmp/mc-compat/asm oxide-companion-mod/test/RealMinecraftBytecodeCompatTest.java
+          JARS=$(tr '\n' ' ' < /tmp/mc-compat/jar_list.txt)
+          java -cp "/tmp/mc-compat/asm:/tmp/mc-compat/asm/asm.jar:/tmp/mc-compat/asm/asm-tree.jar" \
+            RealMinecraftBytecodeCompatTest oxide-companion-mod/build/oxide-companion.jar $JARS
+
   build:
     name: Build Installer (${{ matrix.platform }})
+    needs: [verify]
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -93,10 +170,11 @@ jobs:
           install -m 0644 assets/oxidemc.svg "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/oxidemc.svg"
           install -m 0644 LICENSE "$PKG_DIR/usr/share/doc/oxidemc/copyright"
 
+          DEB_CONTROL_VER=$(printf '%s' "$VERSION" | sed 's/-/~/g')
           INSTALLED_KB=$(du -sk "$PKG_DIR/usr" | cut -f1)
           cat > "$PKG_DIR/DEBIAN/control" <<EOF
           Package: oxidemc
-          Version: ${VERSION}
+          Version: ${DEB_CONTROL_VER}
           Section: games
           Priority: optional
           Architecture: amd64
@@ -174,6 +252,7 @@ jobs:
           install -m 0644 "oxide-companion-mod/build/oxide-companion.jar" "$APP_ROOT/Contents/Resources/oxide-companion.jar"
           install -m 0644 assets/oxidemc.svg "$APP_ROOT/Contents/Resources/oxidemc.svg"
 
+          PKG_VER="${VERSION%%-*}"
           cat > "$APP_ROOT/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -182,7 +261,7 @@ jobs:
             <key>CFBundleName</key><string>OxideMC</string>
             <key>CFBundleDisplayName</key><string>OxideMC Launcher</string>
             <key>CFBundleIdentifier</key><string>dev.oxidemc.launcher</string>
-            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${PKG_VER}</string>
             <key>CFBundleShortVersionString</key><string>${VERSION}</string>
             <key>CFBundleExecutable</key><string>oxidemc</string>
             <key>CFBundlePackageType</key><string>APPL</string>
@@ -196,7 +275,7 @@ jobs:
           pkgbuild \
             --root dist/pkg-root \
             --identifier dev.oxidemc.launcher \
-            --version "${VERSION}" \
+            --version "${PKG_VER}" \
             --install-location / \
             "dist/${PKG_NAME}"
           (cd dist && shasum -a 256 "${PKG_NAME}" > "${PKG_NAME}.sha256")
@@ -229,6 +308,23 @@ jobs:
           cat artifacts/*.sha256 > artifacts/SHA256SUMS.txt
           cat artifacts/SHA256SUMS.txt
 
+      - name: Determine release channel metadata (Pre-release vs Stable)
+        id: meta
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          case "$GITHUB_REF_NAME" in
+            *-*)
+              echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+              echo "make_latest=false" >> "$GITHUB_OUTPUT"
+              echo "channel_label=Pre-release" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+              echo "make_latest=true" >> "$GITHUB_OUTPUT"
+              echo "channel_label=Stable" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
       - name: Extract Release Notes from CHANGELOG.md
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -236,8 +332,11 @@ jobs:
           python3 - "$TAG" <<'PY'
           import re, sys
           tag = sys.argv[1]
+          base = tag.split("-", 1)[0]
           text = open("CHANGELOG.md", encoding="utf-8").read()
           m = re.search(rf"^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          if not m and base != tag:
+              m = re.search(rf"^## \[{re.escape(base)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
           body = m.group(1).strip() if m else f"Release v{tag}"
           open("release-notes.md", "w", encoding="utf-8").write(f"# OxideMC Launcher v{tag}\n\n{body}\n")
           PY
@@ -247,7 +346,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: OxideMC ${{ github.ref_name }}
+          name: OxideMC ${{ github.ref_name }} (${{ steps.meta.outputs.channel_label }})
+          prerelease: ${{ steps.meta.outputs.is_prerelease }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
           body_path: release-notes.md
           files: |
             artifacts/*.deb

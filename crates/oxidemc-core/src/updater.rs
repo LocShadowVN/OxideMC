@@ -1,7 +1,9 @@
+use crate::config::UpdateChannel;
 use crate::download::{DownloadProgress, DownloadTask, download_file};
 use crate::{APP_VERSION, CoreError, CoreResult};
 use reqwest::Client;
 use serde::Deserialize;
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::sync::mpsc;
@@ -24,6 +26,7 @@ pub struct UpdateInfo {
     pub latest_version: String,
     pub release_url: String,
     pub release_notes: String,
+    pub prerelease: bool,
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
     pub sha256_url: Option<String>,
@@ -35,12 +38,26 @@ impl UpdateInfo {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ReleaseCandidate {
+    pub tag_name: String,
+    pub html_url: String,
+    pub body: String,
+    pub draft: bool,
+    pub prerelease: bool,
+    pub assets: Vec<(String, String)>,
+}
+
 #[derive(Debug, Deserialize)]
 struct GithubRelease {
     tag_name: String,
     html_url: String,
     #[serde(default)]
     body: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     assets: Vec<GithubAsset>,
 }
@@ -51,23 +68,185 @@ struct GithubAsset {
     browser_download_url: String,
 }
 
-/// Parse a semantic version string (`v0.4.0` or `0.4.0-rc.1`) into `(major, minor, patch)`.
-pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
-    let clean = raw.trim().trim_start_matches(['v', 'V']);
-    let core = clean.split(['-', '+']).next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next().unwrap_or("0").parse().ok()?;
-    let patch = parts.next().unwrap_or("0").parse().ok()?;
-    Some((major, minor, patch))
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreReleaseId {
+    Numeric(u64),
+    AlphaNum(String),
 }
 
-/// Returns `true` when `candidate` is strictly newer than `current`.
+impl Ord for PreReleaseId {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (PreReleaseId::Numeric(a), PreReleaseId::Numeric(b)) => a.cmp(b),
+            (PreReleaseId::Numeric(_), PreReleaseId::AlphaNum(_)) => Ordering::Less,
+            (PreReleaseId::AlphaNum(_), PreReleaseId::Numeric(_)) => Ordering::Greater,
+            (PreReleaseId::AlphaNum(a), PreReleaseId::AlphaNum(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreReleaseId {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemVer {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+    pub prerelease: Vec<PreReleaseId>,
+}
+
+impl SemVer {
+    pub fn is_prerelease(&self) -> bool {
+        !self.prerelease.is_empty()
+    }
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(
+                || match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                    (true, true) => Ordering::Equal,
+                    (true, false) => Ordering::Greater,
+                    (false, true) => Ordering::Less,
+                    (false, false) => self.prerelease.cmp(&other.prerelease),
+                },
+            )
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Parse a full SemVer 2.0.0 string (`v0.15.0-beta.1+build.4`) including prerelease precedence.
+pub fn parse_semver_full(raw: &str) -> Option<SemVer> {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    if clean.is_empty() {
+        return None;
+    }
+    let no_build = clean.split('+').next()?;
+    let (core, pre_opt) = match no_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (no_build, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = match parts.next() {
+        Some(s) => s.parse().ok()?,
+        None => 0,
+    };
+    let patch = match parts.next() {
+        Some(s) => s.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+
+    let mut prerelease = Vec::new();
+    if let Some(pre) = pre_opt {
+        if pre.is_empty() {
+            return None;
+        }
+        for ident in pre.split('.') {
+            if ident.is_empty()
+                || !ident
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return None;
+            }
+            if ident.bytes().all(|b| b.is_ascii_digit()) {
+                if ident.len() > 1 && ident.starts_with('0') {
+                    return None;
+                }
+                let n = ident.parse::<u64>().ok()?;
+                prerelease.push(PreReleaseId::Numeric(n));
+            } else {
+                prerelease.push(PreReleaseId::AlphaNum(ident.to_string()));
+            }
+        }
+    }
+
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        prerelease,
+    })
+}
+
+/// Parse a semantic version string (`v0.4.0` or `0.4.0-rc.1`) into `(major, minor, patch)`.
+pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
+    let v = parse_semver_full(raw)?;
+    Some((v.major, v.minor, v.patch))
+}
+
+/// Returns `true` when `candidate` is strictly newer than `current` per SemVer 2.0.0.
 pub fn is_version_newer(current: &str, candidate: &str) -> bool {
-    match (parse_semver(current), parse_semver(candidate)) {
+    match (parse_semver_full(current), parse_semver_full(candidate)) {
         (Some(c), Some(n)) => n > c,
         _ => false,
     }
+}
+
+/// Select the highest eligible release for `channel` strictly newer than `current_version`.
+pub fn select_best_release(
+    releases: &[ReleaseCandidate],
+    current_version: &str,
+    channel: UpdateChannel,
+) -> Option<UpdateInfo> {
+    let mut best: Option<(SemVer, &ReleaseCandidate, bool)> = None;
+    for r in releases {
+        if r.draft {
+            continue;
+        }
+        let Some(ver) = parse_semver_full(&r.tag_name) else {
+            continue;
+        };
+        let is_pre = r.prerelease || ver.is_prerelease();
+        if channel == UpdateChannel::Stable && is_pre {
+            continue;
+        }
+        if !is_version_newer(current_version, &r.tag_name) {
+            continue;
+        }
+        let replace = match &best {
+            None => true,
+            Some((cur_ver, _, _)) => ver > *cur_ver,
+        };
+        if replace {
+            best = Some((ver, r, is_pre));
+        }
+    }
+
+    let (_, release, is_pre) = best?;
+    let latest = release.tag_name.trim_start_matches(['v', 'V']).to_string();
+    let selected = select_platform_asset(&release.assets);
+    let sha256_url = release
+        .assets
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("SHA256SUMS.txt"))
+        .map(|(_, u)| u.clone());
+
+    Some(UpdateInfo {
+        current_version: current_version.to_string(),
+        latest_version: latest,
+        release_url: release.html_url.clone(),
+        release_notes: release.body.clone(),
+        prerelease: is_pre,
+        asset_name: selected.map(|(n, _)| n.to_string()),
+        asset_url: selected.map(|(_, u)| u.to_string()),
+        sha256_url,
+    })
 }
 
 /// Select the best system-installer asset name for the current operating system.
@@ -94,9 +273,17 @@ pub fn select_platform_asset(assets: &[(String, String)]) -> Option<(&str, &str)
     None
 }
 
-/// Check GitHub Releases for a newer version of OxideMC.
+/// Check GitHub Releases for a newer **Stable** version of OxideMC.
 pub async fn check_for_updates(http: &Client) -> CoreResult<Option<UpdateInfo>> {
-    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+    check_for_updates_for_channel(http, UpdateChannel::Stable).await
+}
+
+/// Check GitHub Releases for a newer version matching the selected release channel (`Stable` or `PreRelease`).
+pub async fn check_for_updates_for_channel(
+    http: &Client,
+    channel: UpdateChannel,
+) -> CoreResult<Option<UpdateInfo>> {
+    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=25");
     let resp = http
         .get(&url)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
@@ -113,35 +300,24 @@ pub async fn check_for_updates(http: &Client) -> CoreResult<Option<UpdateInfo>> 
         )));
     }
 
-    let release: GithubRelease = resp.json().await?;
-    let latest = release.tag_name.trim_start_matches(['v', 'V']).to_string();
-    let pairs: Vec<(String, String)> = release
-        .assets
-        .iter()
-        .map(|a| (a.name.clone(), a.browser_download_url.clone()))
+    let releases: Vec<GithubRelease> = resp.json().await?;
+    let candidates: Vec<ReleaseCandidate> = releases
+        .into_iter()
+        .map(|r| ReleaseCandidate {
+            tag_name: r.tag_name,
+            html_url: r.html_url,
+            body: r.body,
+            draft: r.draft,
+            prerelease: r.prerelease,
+            assets: r
+                .assets
+                .into_iter()
+                .map(|a| (a.name, a.browser_download_url))
+                .collect(),
+        })
         .collect();
-    let selected = select_platform_asset(&pairs);
-    let sha256_url = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
-        .map(|a| a.browser_download_url.clone());
 
-    let info = UpdateInfo {
-        current_version: APP_VERSION.to_string(),
-        latest_version: latest,
-        release_url: release.html_url,
-        release_notes: release.body,
-        asset_name: selected.map(|(n, _)| n.to_string()),
-        asset_url: selected.map(|(_, u)| u.to_string()),
-        sha256_url,
-    };
-
-    if info.is_newer() {
-        Ok(Some(info))
-    } else {
-        Ok(None)
-    }
+    Ok(select_best_release(&candidates, APP_VERSION, channel))
 }
 
 /// Download the platform installer into `cache/updates/` with strict HTTPS host pinning & mandatory SHA-256 verification.
@@ -626,8 +802,58 @@ mod tests {
         assert!(is_version_newer("0.3.0", "0.4.0"));
         assert!(is_version_newer("0.4.0", "v0.4.1"));
         assert!(is_version_newer("0.9.9", "1.0.0"));
+        assert!(is_version_newer("0.15.0-alpha.1", "0.15.0-beta.1"));
+        assert!(is_version_newer("0.15.0-beta.1", "0.15.0-beta.2"));
+        assert!(is_version_newer("0.15.0-beta.2", "0.15.0-beta.10"));
+        assert!(is_version_newer("0.15.0-beta.10", "0.15.0-rc.1"));
+        assert!(is_version_newer("0.15.0-rc.1", "0.15.0"));
+        assert!(is_version_newer("0.15.0-alpha", "0.15.0-alpha.1"));
+        assert!(!is_version_newer("0.15.0", "0.15.0-rc.9"));
         assert!(!is_version_newer("0.4.0", "0.4.0"));
         assert!(!is_version_newer("0.4.1", "0.4.0"));
+        assert!(!is_version_newer(
+            "0.15.0-beta.1+build.1",
+            "0.15.0-beta.1+build.2"
+        ));
+        assert!(parse_semver_full("0.15.0-beta.01").is_none());
+        assert!(parse_semver_full("0.15.0-").is_none());
+    }
+
+    #[test]
+    fn channel_selection_filters_drafts_and_prereleases() {
+        let mk = |tag: &str, draft: bool, pre: bool| ReleaseCandidate {
+            tag_name: tag.to_string(),
+            html_url: format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag}"),
+            body: String::new(),
+            draft,
+            prerelease: pre,
+            assets: vec![],
+        };
+        let list = vec![
+            mk("v0.16.0-alpha.1", true, true),
+            mk("v0.15.0-beta.2", false, true),
+            mk("v0.15.0-rc.1", false, true),
+            mk("v0.14.0", false, false),
+        ];
+
+        // Stable channel skips prereleases and drafts
+        assert!(select_best_release(&list, "0.14.0", UpdateChannel::Stable).is_none());
+
+        // PreRelease channel picks highest non-draft prerelease (rc.1 > beta.2)
+        let pre = select_best_release(&list, "0.15.0-beta.1", UpdateChannel::PreRelease).unwrap();
+        assert_eq!(pre.latest_version, "0.15.0-rc.1");
+        assert!(pre.prerelease);
+
+        // Once stable 0.15.0 ships, both channels see it and prefer stable over 0.15.0-rc.1
+        let mut with_stable = list;
+        with_stable.push(mk("v0.15.0", false, false));
+        let st = select_best_release(&with_stable, "0.15.0-rc.1", UpdateChannel::Stable).unwrap();
+        assert_eq!(st.latest_version, "0.15.0");
+        assert!(!st.prerelease);
+        let pre2 =
+            select_best_release(&with_stable, "0.15.0-rc.1", UpdateChannel::PreRelease).unwrap();
+        assert_eq!(pre2.latest_version, "0.15.0");
+        assert!(!pre2.prerelease);
     }
 
     #[test]

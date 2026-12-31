@@ -105,7 +105,7 @@ jobs:
           ! ldd target/release/oxidemc | grep -qi "libssl"
 
   massive-stress-tests:
-    name: Massive 1.87M+ Compatibility & Stress Suite
+    name: Massive 5.15M+ Rust Stress Suite
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -114,13 +114,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-linux-stress
-      - name: Run 1.55M+ native kernel parity & fuzz assertions (release)
+      - name: Run 2.80M+ native kernel parity & fuzz assertions (release)
         run: cargo test --release --locked -p oxidemc-native --test million_case_stress -- --ignored --nocapture
-      - name: Run 320k+ launcher security, loader, crash & preflight matrix (release)
+      - name: Run 1.85M+ launcher security, updater SemVer 2.0, Windows/26.4 crash & config-repair matrix (release)
         run: cargo test --release --locked -p oxidemc-core --test massive_launcher_matrix -- --ignored --nocapture
+      - name: Run 500k+ OxideBoost hardware/JVM/config validity stress matrix (release)
+        run: cargo test --release --locked -p oxidemc-boost --test boost_matrix_stress -- --ignored --nocapture
 
   real-mc-compatibility-matrix:
-    name: Companion Mod, 500k FFM, Real MC 26.1–26.4.1 & Headless Lithium Server
+    name: Companion Mod, 1M FFM, Real MC 26.1–26.4.1 & Headless Lithium Server
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -143,7 +145,7 @@ jobs:
           cargo build --release -p oxidemc-native --locked
           sh oxide-companion-mod/build.sh --test "$PWD/target/release/liboxidemc_native.so"
           ls -lh oxide-companion-mod/build/oxide-companion.jar
-      - name: Run 500,000 live concurrent Java 25 <-> Rust FFM crossings
+      - name: Run 1,000,000 live concurrent Java 25 <-> Rust FFM crossings
         run: |
           mkdir -p oxide-companion-mod/build/test-classes
           javac --release 22 -cp "oxide-companion-mod/build/stubs:oxide-companion-mod/build/classes" \

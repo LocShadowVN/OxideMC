@@ -13,7 +13,7 @@
 
 - **100% Pure Rust Stack & Minimalist Multi-Language UI**:
   - **Native GUI (`oxidemc-ui`)**: Built with `iced 0.14` (`wgpu` GPU renderer + `tiny-skia` software fallback), native Wayland / X11 / Windows / macOS support, refined **Obsidian Graphite (Dark)** & **Porcelain Neutral (Light)** themes with harmonized native widgets, monochrome hairline SVG icons (zero colorful emoji clutter), and live **English (default) / Vietnamese** language switching in Settings.
-  - **SHA-256 Verified Auto-Updater with Auto-Restart (`oxidemc-core::updater`)**: Checks GitHub Releases, pins downloads & redirect hops strictly to official release assets with mandatory `SHA256SUMS.txt` verification, installs atomically (with Windows AV retry-rename and detached UAC-aware PowerShell handoff so running `.exe`/`.dll` locks release cleanly before Inno Setup upgrades), and **automatically restarts OxideMC** once installation finishes (Linux `.deb`/`.sh`, Windows `.exe`, macOS `.pkg`).
+  - **SHA-256 Verified Auto-Updater with Release Channels (`oxidemc-core::updater`)**: Checks GitHub Releases with full **SemVer 2.0.0** precedence and selectable **Stable / Pre-release** update channels in Settings (defaults to `Pre-release` while 0.15.x betas are active), pins downloads & redirect hops strictly to official release assets with mandatory `SHA256SUMS.txt` verification, installs atomically (with Windows AV retry-rename and detached UAC-aware PowerShell handoff so running `.exe`/`.dll` locks release cleanly before Inno Setup upgrades), and **automatically restarts OxideMC** once installation finishes (Linux `.deb`/`.sh`, Windows `.exe`, macOS `.pkg`).
   - **Defense-in-Depth Security (`oxidemc-core::security`, `oxidemc-native::handles`)**: Global HTTPS-only `rustls` client with per-redirect-hop SSRF validation, wait-free generational FFI handle tables preventing native Use-After-Free/double-free, cross-platform `safe_join` blocking Windows drive/backslash/NUL escapes, streaming size-capped image & script HTTP fetches, Zip/Tar entry & Zip Bomb caps, atomic `0600` credential persistence, and full token redaction across logs.
 - **Minecraft 26.x & Java 25 Ready**:
   - Automatically maps Minecraft **26.1 / 26.2 / 26.3+ (and `26w*` snapshots)** → **Java 25**, `1.20.5–1.21.x` → **Java 21**, `1.17–1.20.4` → **Java 17**, and `≤ 1.16.5` → **Java 8** (always honoring Mojang Piston Meta v2 `javaVersion` first).
@@ -23,10 +23,10 @@
   - **Java 25 Next-Gen Optimizations**: Enables **Compact Object Headers** (`-XX:+UseCompactObjectHeaders`, JEP 519) for ~15–20% lower heap usage and better CPU cache locality, **High-Throughput Low-Pause Tuned G1GC** on `Ultra FPS` / `Balanced` / `Potato PC` (maximizing peak FPS without ZGC load-barrier overhead), **Generational ZGC** on `Low Latency` (`≥ 8` threads & `≥ 6 GB` heap), and optional **Project Leyden AOT Class-Loading Cache** (opt-in in Settings).
   - **Cross-Platform Hardware-Aware GPU & OS Tuning**: Auto-detects CPU threads, physical RAM, and GPU vendor across **Linux** (`/proc/meminfo` + `/sys/class/drm` + `gamemoderun`), **Windows** (native Win32 `GlobalMemoryStatusEx` + `EnumDisplayDevicesW`, zero subprocess overhead), and **macOS** (`sysctl`), applying optimal chunk-builder threads, memory presets, and driver flags.
   - **1-Click Zero-Impact Ultra-FPS Stack & Presets**: `Oxide (Ultra-FPS)` loader combines lightweight Fabric-compatible bootstrap with curated Modrinth performance mods (`sodium`, `lithium`, `immediatelyfast`, `ferrite-core`, `entityculling`, `moreculling`, `badoptimizations`, `modernfix`) and selectable presets (`Ultra FPS`, `Potato PC` for low-end/iGPU machines, `Balanced`, `Low Latency`).
-- **Incremental Rust-in-Minecraft Engine (`oxidemc-native` ABI v7 + `oxide-companion-mod` via Java 22+ FFM API)**:
+- **Incremental Rust-in-Minecraft Engine (`oxidemc-native` ABI v8 + `oxide-companion-mod` via Java 22+ FFM API)**:
   - > **Java 22+ Compatibility Requirement**: The **OxideEngine Rust Companion Mod** (`oxide-companion.jar` + `liboxidemc_native`) relies on the finalized **Java 22+ Foreign Function & Memory (FFM) API** (`java.lang.foreign`, JEP 454). Consequently, **the Rust mod only runs on Minecraft instances launched with Java 22 or newer** (for example, Minecraft **26.x+** which uses Java 25 by default, or **1.20.5–1.21.x** when configured with a Java 22–25 runtime). Older Minecraft versions running on Java 8 / 17 / 21 remain fully supported by OxideMC Launcher and automatically fall back to JVM-only OxideBoost optimizations without syncing the Rust mod.
-  - Keeps the Minecraft JVM + Fabric/Quilt Mixin layer intact so **100% of Java mods remain compatible**, while offloading CPU-heavy math, lighting, and chunk-section kernels to `liboxidemc_native` via **HotSpot C2 constant-folded `static final MethodHandle` dispatch (`OxideFastHandles`, 18 fast handles / 50 FFI symbols)**, thread-local batched dual-entry F3 HUD telemetry (`OxideMetrics`), and a Windows/Linux-safe gentle thread governor (`OxideThreadGovernor`).
-  - **Native Rust ABI v7 Acceleration Kernels**:
+  - Keeps the Minecraft JVM + Fabric/Quilt Mixin layer intact so **100% of Java mods remain compatible**, while offloading CPU-heavy math, lighting, and chunk-section kernels to `liboxidemc_native` via **HotSpot C2 constant-folded `static final MethodHandle` dispatch (`OxideFastHandles`, 22 fast handles)**, thread-local batched dual-entry F3 HUD telemetry (`OxideMetrics`), and a Windows/Linux-safe gentle thread governor (`OxideThreadGovernor`).
+  - **Native Rust ABI v8 Acceleration Kernels**:
     - **Direct `SimpleBitStorage` Chunk-Section Block Counting (`RustChunkSectionCountsMixin` → `oxidemc_count_section_blocks_from_bitstorage`) & Lock-Free 3D DDA Occlusion Scanner (`oxidemc_world_set_section_from_bitstorage`)**: Inspects only the 4–30 unique palette entries in Java and scans `SimpleBitStorage.data` (`long[]`) zero-copy (`critical(true)`) in Rust (~0.8–1 µs/section, bit-exact fluid/block counts, <0.05% CPU).
     - **SIMD 4-Bit Chunk Lighting `DataLayer` (`RustDataLayerMixin` → `oxidemc_datalayer_fill` / `is_empty` / `copy` / `unpack_4096`)** + **Pure-Rust RFC 1950 Zlib Codec (`oxidemc_zlib_compress` / `decompress`)** + **SoA AABB Broadphase & Distance Culling (`oxidemc_aabb_intersect_batch` / `distance_sq_filter_batch`)**.
     - **Fused 40-Octave `BlendedNoise` (single + batch `fillArray`), Dual-Perlin `NormalNoise`, Multi-Octave `PerlinNoise`, 2D `PerlinSimplexNoise`, 2D/3D `SimplexNoise` (`RustSimplexNoiseMixin`), & 3D Trilinear `NoiseChunk` Cell Fill**: IEEE-754 seed-exact terrain/biome noise acceleration with precomputed power-of-two reciprocals, zero-copy batch fills, and wait-free generational handle tables.
@@ -84,7 +84,7 @@ OxideMC/
     │       ├── hardware.rs           # CPU threads, RAM, NVIDIA/AMD/Intel GPU, GameMode detection
     │       ├── profile.rs            # Java 25 Compact Headers, AOT Cache, ZGC/G1GC, PotatoPc & FFM bridge
     │       └── engine.rs             # Zero-gameplay-impact Ultra-FPS mod stack & config tuner
-    ├── oxidemc-native/               # Rust cdylib (ABI v6 for Java 22+ FFM) — incremental Rust-in-MC engine
+    ├── oxidemc-native/               # Rust cdylib (ABI v8 for Java 22+ FFM) — incremental Rust-in-MC engine
     │   ├── bridge/OxideNativeBridge.java & OxideFastHandles.java
     │   └── src/
     │       ├── biome.rs              # Bit-exact Voronoi BiomeManager zoom (single & batch)
@@ -95,7 +95,7 @@ OxideMC/
     │       ├── noise.rs              # Seed-exact Perlin, Normal, 40-oct Blended & Simplex (single & batch)
     │       ├── occlusion.rs          # Lock-free Seqlock 3D DDA + Direct SimpleBitStorage scanner
     │       ├── palette.rs            # SIMD SimpleBitStorage unpack/pack, block counts & heightmap
-    │       └── ffi.rs                # Safe `extern "C"` ABI v6 exports for Java 22+ FFM Linker
+    │       └── ffi.rs                # Safe `extern "C"` ABI v8 exports for Java 22+ FFM Linker
     ├── oxidemc-script/               # Pure-Rust Rhai Automation Engine
     │   └── src/
     │       ├── engine.rs             # Sandboxed Rhai runtime & `mc.*` API

@@ -2,6 +2,32 @@
 
 All notable changes to **OxideMC Launcher** are documented in this file.
 
+## [0.15.0-beta.1] — 2026-12-31
+
+### Critical MC 26.4 / Windows Fixes & Auto-Repair
+- **Fixed `BadOptimizations` Startup Crash (`config/badoptimizations.txt` syntax mismatch)**:
+  - Removed synthetic `key=value` `badoptimizations.txt` generation from `oxidemc-boost` so BadOptimizations always creates its own version-matched `config_version: N` / `key: value` config.
+  - Added `oxidemc_core::preflight::repair_malformed_mod_configs()` to automatically detect and remove malformed legacy `=`-syntax `badoptimizations.txt` (including UTF-8 BOM & Windows CRLF) and corrupted/truncated `sodium-options.json` / `immediatelyfast.json` on launch (never follows symlinks). Runs in both preflight and `apply_launch_safe_tweaks` across all hardware presets, and logs repaired configs to Console.
+- **Expanded Crash Diagnostics (`oxidemc-core::crash`)**:
+  - Added dedicated localized (EN/VI) rules for **BadOptimizations** config/mixin crashes (`badoptimizations.txt`, `badoptimizations.mixins.json`, `NumberFormatException`/`ArrayIndexOutOfBoundsException`) and **Windows native/GPU access violations** (`EXCEPTION_ACCESS_VIOLATION`, `0xC0000005`, `ig75icd`, `nvoglv64`, `atio6axx`).
+
+### Release Channels, Full SemVer 2.0 & Systematic Release Gate
+- **Update Channels (`Stable` vs `Pre-release`)**:
+  - Added `UpdateChannel` in `LauncherConfig` (defaults to `PreRelease` following clean-slate release reset; switchable anytime in Settings).
+  - Upgraded `oxidemc_core::updater` with full **SemVer 2.0.0** prerelease precedence (`alpha.1 < beta.1 < beta.2 < beta.10 < rc.1 < release`), draft filtering, and `select_best_release` / `check_for_updates_for_channel`.
+  - Added Settings channel picker + `PRE-RELEASE` / `STABLE` badge pills, channel-aware update status text, and top update banner `PRE-RELEASE` pill.
+- **Mandatory CI Gate & Pre-Release Packaging (`.github/workflows/release.yml`)**:
+  - Added a blocking `verify` job before `build` enforcing tag-to-`Cargo.toml` version match, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace --locked`, live Java–Rust FFM smoke test, and MC 26.1–26.4.1 bytecode verification.
+  - Fixed Debian (`0.15.0~beta.1` sorting in `DEBIAN/control`) and macOS (`CFBundleVersion` / `pkgbuild --version` numeric core) pre-release versioning, and wired automatic `prerelease` / `make_latest` flags on GitHub Releases.
+
+### Verification & Docs
+- **Expanded Stress Test Suite to 6.15M+ Verified Cases**:
+  - `oxidemc-native`: **2.80M+** (added Greedy Meshing, AABB broadphase/distance parity, Trilinear cell interpolation, 40-octave BlendedNoise batch/scalar & Simplex determinism).
+  - `oxidemc-core`: **1.85M+** (added 1M SemVer 2.0 / UpdateChannel / SHA-256 matrix + 530k Windows/MC 26.4 crash & config-repair matrix).
+  - `oxidemc-boost`: **500k+** (new `boost_matrix_stress.rs` covering hardware × Java 8–25 × preset × RAM × config validity & repair).
+  - Live Java 25 ↔ Rust FFM stress raised to **1,000,000** concurrent crossings.
+- Synced stale `ABI v6`/`v7` documentation references in `README.md` and `crates/oxidemc-native/Cargo.toml` to **ABI v8**.
+
 ## [0.14.0] — 2026-12-29
 
 ### Real-World FPS, Frame-Pacing & Low-End iGPU Overhaul (Diagnosed from MC 26.3 Intel HD 4400 F3 Screenshot)

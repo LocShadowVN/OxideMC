@@ -3,7 +3,7 @@ name = "oxidemc-native"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Incremental Rust native acceleration kernels for Minecraft via Java 22+ FFM API (ABI v7: Safe Generational Handles, SIMD DataLayer Lighting, Zlib Codec, AABB Broadphase, Direct BitStorage Occlusion/BlockCount/Heightmap, Batch Blended/Perlin/Normal/Simplex2D+3D/Voronoi, Greedy Meshing, Frustum)"
+description = "Incremental Rust native acceleration kernels for Minecraft via Java 22+ FFM API (ABI v8: Safe Generational Handles, SIMD DataLayer Lighting & Uniform Compaction, Single-Pass Multi-Heightmap, Zlib Codec, AABB Broadphase, Direct BitStorage Occlusion/BlockCount, Batch Blended/Perlin/Normal/Simplex2D+3D/Voronoi, Greedy Meshing, Frustum)"
 
 [lib]
 name = "oxidemc_native"

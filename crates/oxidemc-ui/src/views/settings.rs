@@ -11,7 +11,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Font, Length};
 use oxidemc_boost::BoostPreset;
-use oxidemc_core::config::{Language, ThemeMode};
+use oxidemc_core::config::{Language, ThemeMode, UpdateChannel};
 
 pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     let i18n = app.i18n();
@@ -131,22 +131,28 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     // 2. Application Auto-Update & Auto-Restart Card
     let update_status_text = match &app.available_update {
         Some(u) => {
+            let kind = if u.prerelease {
+                "Pre-release"
+            } else {
+                "Stable"
+            };
             if i18n.is_vi() {
                 format!(
-                    "Đã có phiên bản mới v{} (hiện tại v{}) — cài xong sẽ tự khởi động lại.",
+                    "Đã có phiên bản mới v{} ({kind}, hiện tại v{}) — cài xong sẽ tự khởi động lại.",
                     u.latest_version, u.current_version
                 )
             } else {
                 format!(
-                    "Update v{} available (current v{}) — auto-restarts once installation finishes.",
+                    "Update v{} available ({kind}, current v{}) — auto-restarts once installation finishes.",
                     u.latest_version, u.current_version
                 )
             }
         }
         None => format!(
-            "{}: v{} — {}",
+            "{}: v{} ({}) — {}",
             i18n.t("Current version", "Phiên bản hiện tại"),
             oxidemc_core::APP_VERSION,
+            app.config.update_channel.label(lang),
             i18n.t(
                 "SHA-256 verified updates auto-restart when done.",
                 "Cập nhật xác thực SHA-256 và tự khởi động lại khi xong."
@@ -199,6 +205,23 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
     ]
     .spacing(8);
 
+    let channel_options: Vec<Labeled<UpdateChannel>> = UpdateChannel::ALL
+        .iter()
+        .map(|&ch| Labeled::new(ch, ch.label(lang)))
+        .collect();
+    let selected_channel = Some(Labeled::new(
+        app.config.update_channel,
+        app.config.update_channel.label(lang),
+    ));
+    let channel_badge = match app.config.update_channel {
+        UpdateChannel::PreRelease => pill(
+            "PRE-RELEASE",
+            Color::from_rgba(p.warn.r, p.warn.g, p.warn.b, 0.18),
+            p.warn,
+        ),
+        UpdateChannel::Stable => pill("STABLE", p.accent_soft, p.accent),
+    };
+
     let update_card = container(
         column![
             row![
@@ -209,10 +232,25 @@ pub fn view<'a>(app: &'a OxideApp, p: Palette) -> Element<'a, Message> {
                 .size(15)
                 .color(p.text)
                 .width(Length::Fill),
+                channel_badge,
                 neutral_tag("SHA-256 Verified", p),
             ]
+            .spacing(8)
             .align_y(Alignment::Center),
             divider(p),
+            row![
+                text(i18n.t("Update Channel", "Kênh cập nhật"))
+                    .size(13)
+                    .color(p.text_secondary)
+                    .width(Length::Fixed(190.0)),
+                pick_list(channel_options, selected_channel, |item| {
+                    Message::UpdateChannelSelected(item.value)
+                })
+                .width(Length::Fixed(240.0)),
+                container("").width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
             update_actions,
             toggler(app.config.auto_check_updates)
                 .label(i18n.t(

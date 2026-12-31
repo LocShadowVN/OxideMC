@@ -14,7 +14,7 @@ use oxidemc_core::auth::{
     Account, AccountStore, DeviceCodeResponse, DevicePollStatus, poll_microsoft_device_flow,
     refresh_microsoft_account, start_microsoft_device_flow,
 };
-use oxidemc_core::config::{Language, LauncherConfig, ThemeMode};
+use oxidemc_core::config::{Language, LauncherConfig, ThemeMode, UpdateChannel};
 use oxidemc_core::crash::{CrashDiagnosis, analyze_crash_report_file, analyze_logs_localized};
 use oxidemc_core::curseforge::{
     CfModpackImportReport, ModpackArchiveKind, detect_modpack_archive_kind,
@@ -42,7 +42,7 @@ use oxidemc_core::modrinth::{
 };
 use oxidemc_core::preflight::run_launch_preflight;
 use oxidemc_core::updater::{
-    UpdateInfo, UpdateInstallOutcome, check_for_updates, download_update_installer,
+    UpdateInfo, UpdateInstallOutcome, check_for_updates_for_channel, download_update_installer,
     install_update_and_restart,
 };
 use oxidemc_core::{LauncherContext, build_http_client};
@@ -371,6 +371,7 @@ pub enum Message {
     EnableAotCacheToggled(bool),
     AutoSyncCompanionToggled(bool),
     AutoCheckUpdatesToggled(bool),
+    UpdateChannelSelected(UpdateChannel),
     CheckForUpdatesNow,
     UpdateCheckFinished(Result<Option<UpdateInfo>, String>),
     DownloadAndInstallUpdate,
@@ -695,8 +696,13 @@ impl OxideApp {
 
         let update_task = if app.config.auto_check_updates {
             let http3 = app.ctx.http.clone();
+            let channel = app.config.update_channel;
             Task::perform(
-                async move { check_for_updates(&http3).await.map_err(|e| e.to_string()) },
+                async move {
+                    check_for_updates_for_channel(&http3, channel)
+                        .await
+                        .map_err(|e| e.to_string())
+                },
                 Message::UpdateCheckFinished,
             )
         } else {
@@ -1180,6 +1186,12 @@ impl OxideApp {
                         let _ = log_tx.send(GameLogEntry::system(format!(
                             "[Preflight] Cleaned stale files: {}",
                             rep.cleaned_stale_files.join(", ")
+                        )));
+                    }
+                    if !rep.repaired_configs.is_empty() {
+                        let _ = log_tx.send(GameLogEntry::system(format!(
+                            "[Preflight] Auto-repaired malformed mod configs: {}",
+                            rep.repaired_configs.join(", ")
                         )));
                     }
                     for warn in &rep.warnings {
@@ -3789,14 +3801,34 @@ impl OxideApp {
                 let _ = self.config.save(&self.ctx.paths.config_file());
                 Task::none()
             }
+            Message::UpdateChannelSelected(channel) => {
+                self.config.update_channel = channel;
+                self.available_update = None;
+                let _ = self.config.save(&self.ctx.paths.config_file());
+                self.checking_updates = true;
+                let http = self.ctx.http.clone();
+                Task::perform(
+                    async move {
+                        check_for_updates_for_channel(&http, channel)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::UpdateCheckFinished,
+                )
+            }
             Message::CheckForUpdatesNow => {
                 if self.checking_updates {
                     return Task::none();
                 }
                 self.checking_updates = true;
                 let http = self.ctx.http.clone();
+                let channel = self.config.update_channel;
                 Task::perform(
-                    async move { check_for_updates(&http).await.map_err(|e| e.to_string()) },
+                    async move {
+                        check_for_updates_for_channel(&http, channel)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
                     Message::UpdateCheckFinished,
                 )
             }
@@ -4131,9 +4163,19 @@ impl OxideApp {
                     .on_press(Message::DownloadAndInstallUpdate)
             };
 
+            let tag_pill = if upd.prerelease {
+                views::pill(
+                    i18n.t("PRE-RELEASE", "THỬ NGHIỆM"),
+                    iced::Color::from_rgba(p.warn.r, p.warn.g, p.warn.b, 0.18),
+                    p.warn,
+                )
+            } else {
+                views::pill(i18n.t("UPDATE", "CẬP NHẬT"), p.accent_soft, p.accent)
+            };
+
             let update_bar = container(
                 row![
-                    views::pill(i18n.t("UPDATE", "CẬP NHẬT"), p.accent_soft, p.accent),
+                    tag_pill,
                     text(if i18n.is_vi() {
                         format!(
                             "Phiên bản v{} đã sẵn sàng (hiện tại v{}) — tự động khởi động lại sau khi cài",
